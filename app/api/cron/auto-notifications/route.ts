@@ -4,6 +4,7 @@ import { jsonError, jsonSuccess } from "@/lib/server-response";
 import { logError, logInfo } from "@/lib/server-logger";
 import { runNotificationEngine } from "@/lib/notification-engine";
 import { flushPendingNotifications } from "@/lib/notify-user";
+import { expireFinishedPixAccess } from "@/lib/subscription";
 
 export const dynamic = "force-dynamic";
 export const maxDuration = 60;
@@ -34,6 +35,13 @@ async function handle(request: NextRequest) {
   if (now && !dryRun) return jsonError("Use now apenas junto com dry=1.", 400);
 
   try {
+    // Antes das notificações: encerra os PIX anuais vencidos, para o motor já
+    // tratar essas pessoas como Free (ex.: convites ao Premium).
+    if (!dryRun) {
+      const expiredPix = await expireFinishedPixAccess(supabase);
+      if (expiredPix > 0) logInfo("CRON_AUTO_PUSH", "PIX anuais vencidos encerrados", { count: expiredPix });
+    }
+
     const engine = await runNotificationEngine(supabase, {
       dryRun,
       now,

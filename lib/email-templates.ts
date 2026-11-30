@@ -384,3 +384,29 @@ Dúvidas? É só responder este e-mail.${SIGNATURE_TEXT}`;
 
   return { subject, html: layout({ title: subject, preheader, body, marketing: false }), text };
 }
+
+// ─── Link para trocar o cartão (assinante Stripe, pedido pelo app) ───
+// O link vai para o Perfil no navegador, que abre o portal do Stripe sozinho
+// (o link do portal em si expira em minutos, por isso não vai direto no e-mail).
+export function cardUpdateLinkEmail(firstName: string | null): EmailContent {
+  const url = `${APP_URL}/perfil?cartao=1`;
+  const subject = "Seu link para trocar o cartão";
+  const preheader = "É rapidinho: abra o link, entre na sua conta e atualize o cartão.";
+
+  const body = [
+    p(hello(firstName)),
+    p("Você pediu no app para trocar o cartão da sua assinatura Premium. É rapidinho: toque no botão abaixo, entre na sua conta e o app abre a página segura de pagamento."),
+    button("Trocar meu cartão", url),
+    p("Não foi você que pediu? Pode ignorar este e-mail, nada muda na sua assinatura.")
+  ].join("\n");
+
+  const text = `${helloText(firstName)}
+
+Você pediu no app para trocar o cartão da sua assinatura Premium. Abra o link abaixo, entre na sua conta e o app abre a página segura de pagamento:
+
+${url}
+
+Não foi você que pediu? Pode ignorar este e-mail, nada muda na sua assinatura.${SIGNATURE_TEXT}`;
+
+  return { subject, html: layout({ title: subject, preheader, body, marketing: false }), text };
+}

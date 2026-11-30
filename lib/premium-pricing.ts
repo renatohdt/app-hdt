@@ -6,6 +6,10 @@
 
 export type PremiumPeriod = "monthly" | "annual";
 
+// PIX anual (só no site): pagamento único que libera estes dias de Premium,
+// sem renovação automática.
+export const PIX_ANNUAL_DAYS = 365;
+
 export const WEB_PREMIUM_PRICES: Record<PremiumPeriod, number> = {
   monthly: 14.9,
   annual: 118.8

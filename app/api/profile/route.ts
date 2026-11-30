@@ -12,6 +12,8 @@ import { getUserAnswersByUserId, saveUserAnswers } from "@/lib/user-answers";
 import { getUserLevelSummary } from "@/lib/user-level-store";
 import { PHASE_LABELS } from "@/lib/user-level";
 import { getAllTimeWorkoutCount } from "@/lib/workout-session-store";
+import { countWeightIncreases } from "@/lib/exercise-weight-store";
+import { FREE_MAX_CYCLE_RENEWALS, getCycleRenewalsUsed } from "@/lib/cycle-renewal";
 
 export const dynamic = "force-dynamic";
 
@@ -117,7 +119,7 @@ export async function GET(request: Request) {
     // Tudo em UMA etapa paralela (antes: usuário → depois o resto, e ainda uma
     // ida ao servidor de Auth só para pegar e-mail e data de cadastro).
     // E-mail vem do token já validado; "membro desde" vem de users.created_at.
-    const [{ data: userRow, error: userError }, savedAnswers, { data: excludedExercises }, totalWorkoutsAllTime, levelSummary] =
+    const [{ data: userRow, error: userError }, savedAnswers, { data: excludedExercises }, totalWorkoutsAllTime, levelSummary, totalWeightIncreasesAllTime] =
       await Promise.all([
         supabase.from("users").select("id, name, created_at").eq("id", userId).maybeSingle(),
         getUserAnswersByUserId(supabase, userId),
@@ -128,6 +130,8 @@ export async function GET(request: Request) {
           .order("created_at", { ascending: false }),
         getAllTimeWorkoutCount(supabase, userId),
         getUserLevelSummary(supabase, userId, null).catch(() => null),
+        // Números do topo do Perfil ("Cargas aumentadas"). Falha não derruba o perfil.
+        countWeightIncreases(supabase, userId).catch(() => 0),
       ]);
 
     if (userError || !userRow) {
@@ -154,10 +158,16 @@ export async function GET(request: Request) {
         (userRow as { created_at?: string | null }).created_at ?? null
       ),
       totalWorkoutsAllTime,
+      totalWeightIncreasesAllTime,
       lastWorkoutGeneratedAt: typeof lastRegeneratedAt === "string" ? lastRegeneratedAt : null,
       // Nível XP do usuário — substitui o badge derivado do objetivo
       currentPhase: levelSummary?.currentPhase ?? null,
       phaseLabel: levelSummary ? PHASE_LABELS[levelSummary.currentPhase] : null,
+      xpPoints: levelSummary?.xpPoints ?? null,
+      // Card do plano grátis no Perfil: programas com evolução usados (1 no
+      // cadastro + renovações), limitado ao máximo do free.
+      freeProgramsUsed: Math.min(FREE_MAX_CYCLE_RENEWALS + 1, 1 + getCycleRenewalsUsed(savedAnswers)),
+      freeProgramsLimit: FREE_MAX_CYCLE_RENEWALS + 1,
     });
   } catch {
     return jsonError("Não foi possível carregar seu perfil.", 500);

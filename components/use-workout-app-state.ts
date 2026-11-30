@@ -65,6 +65,13 @@ function readStoredWorkoutCache(userId: string): AppWorkoutPayload | null {
   }
 }
 
+// Dados do treino já salvos no aparelho (sem buscar no servidor). Usado no
+// Perfil para mostrar as conquistas sem fazer a página carregar o treino todo.
+export function readCachedWorkoutData(userId: string) {
+  const payload = readStoredWorkoutCache(userId);
+  return payload ? buildAppWorkoutData(payload) : null;
+}
+
 function writeWorkoutCache(userId: string, payload: AppWorkoutPayload) {
   workoutCache = { userId, payload, fetchedAt: Date.now() };
   try {

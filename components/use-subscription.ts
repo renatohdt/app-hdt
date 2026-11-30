@@ -13,7 +13,7 @@ type SubscriptionSummary = {
   manageable: boolean;
   // Origem do Premium e até quando vale (loja/cortesia). Opcionais para
   // compatibilidade com respostas antigas em cache.
-  source?: "free" | "stripe" | "app_store" | "play_store" | "referral" | "program";
+  source?: "free" | "stripe" | "pix" | "app_store" | "play_store" | "referral" | "program";
   accessUntil?: string | null;
 };
 

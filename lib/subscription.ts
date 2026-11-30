@@ -11,7 +11,8 @@ export type SubscriptionPlan = "free" | "monthly" | "annual";
 // De onde vem o acesso Premium — decide o que o perfil mostra e onde se gerencia:
 // stripe (site), app_store / play_store (lojas, gerenciado nelas),
 // referral (cortesia por indicação), program (incluso em programa comprado).
-export type PremiumSource = "free" | "stripe" | "app_store" | "play_store" | "referral" | "program";
+// pix = Premium Anual pago com PIX no site (pagamento único de 12 meses, sem renovação).
+export type PremiumSource = "free" | "stripe" | "pix" | "app_store" | "play_store" | "referral" | "program";
 
 export type SubscriptionStatus =
   | "active"
@@ -116,14 +117,53 @@ export async function getUserSubscription(
     .select("*")
     .eq("user_id", userId)
     .in("status", ["active", "past_due"])
-    .maybeSingle();
+    .order("current_period_end", { ascending: false, nullsFirst: false })
+    .limit(5);
 
   if (error) {
     console.error("[subscription] Erro ao buscar assinatura:", error.message);
     return null;
   }
 
-  return data ?? null;
+  // PIX anual (pagamento único) vence sozinho pela data; assinatura do Stripe
+  // é encerrada pelos avisos do Stripe (webhook), então vale o status.
+  const valid = ((data ?? []) as Subscription[]).filter((row) => !isExpiredPixAccess(row));
+  return valid[0] ?? null;
+}
+
+/** PIX anual: pagamento único (sem assinatura no Stripe). */
+export function isPixAnnualAccess(row: Pick<Subscription, "stripe_subscription_id" | "payment_method">): boolean {
+  return !row.stripe_subscription_id && row.payment_method === "pix";
+}
+
+/**
+ * Encerra no banco os PIX anuais vencidos (status → canceled), para que todo o
+ * app (notificações, indicações, admin) pare de tratar a pessoa como Premium.
+ * Roda no cron de hora em hora (/api/cron/auto-notifications). Precisa do
+ * cliente ADMIN (service role). Devolve quantos foram encerrados.
+ */
+export async function expireFinishedPixAccess(supabase: SupabaseClient): Promise<number> {
+  const { data, error } = await supabase
+    .from("subscriptions")
+    .update({ status: "canceled", canceled_at: new Date().toISOString() })
+    .eq("payment_method", "pix")
+    .is("stripe_subscription_id", null)
+    .in("status", ["active", "past_due"])
+    .lte("current_period_end", new Date().toISOString())
+    .select("id");
+
+  if (error) {
+    console.error("[subscription] Erro ao encerrar PIX vencidos:", error.message);
+    return 0;
+  }
+  return data?.length ?? 0;
+}
+
+/** PIX anual cujo período de 365 dias já acabou. */
+function isExpiredPixAccess(row: Subscription): boolean {
+  if (!isPixAnnualAccess(row)) return false;
+  if (!row.current_period_end) return true;
+  return new Date(row.current_period_end).getTime() <= Date.now();
 }
 
 /**
@@ -206,6 +246,20 @@ export async function getSubscriptionSummary(userId: string, userToken?: string 
       manageable: false,
       source,
       accessUntil,
+    };
+  }
+
+  // PIX anual: não renova sozinho; vale até current_period_end.
+  if (isPixAnnualAccess(subscription!)) {
+    return {
+      plan: "annual" as SubscriptionPlan,
+      isPremium: true,
+      renewsAt: null,
+      cancelsAt: null,
+      cancelAtPeriodEnd: false,
+      manageable: false,
+      source: "pix" as PremiumSource,
+      accessUntil: subscription!.current_period_end,
     };
   }
 

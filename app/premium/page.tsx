@@ -84,7 +84,7 @@ function PremiumPageContent() {
     if (resumePlan === "annual" || resumePlan === "monthly") {
       autoCheckoutRef.current = true;
       setSelectedPlan(resumePlan);
-      void handleCheckout(resumePlan);
+      void handleCheckout(resumePlan, resumePlan === "annual" && searchParams.get("pix") === "1" ? "pix" : "card");
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [searchParams, isNative]);
@@ -101,7 +101,8 @@ function PremiumPageContent() {
     }).catch(() => {});
   }
 
-  async function handleCheckout(planOverride?: Plan) {
+  // method "pix": só no anual — pagamento único de 12 meses (sem renovação).
+  async function handleCheckout(planOverride?: Plan, method: "card" | "pix" = "card") {
     // Segurança: dentro do app nativo não iniciamos pagamento externo (regra das lojas).
     if (isNative) return;
 
@@ -111,14 +112,14 @@ function PremiumPageContent() {
     setLoading(true);
 
     const value = WEB_PREMIUM_PRICES[plan];
-    trackEvent("checkout_started", null, { plan, value });
+    trackEvent("checkout_started", null, { plan, value, method });
     trackMetaInitiateCheckout({ value, currency: "BRL", content_name: `Premium ${plan}` });
 
     try {
       const response = await fetchWithAuth("/api/stripe/checkout", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ plan }),
+        body: JSON.stringify({ plan, method }),
       });
 
       // Não logado: manda pro cadastro guardando o plano, e retoma o checkout do
@@ -131,7 +132,8 @@ function PremiumPageContent() {
           // ?conta=1 vem dos e-mails para quem JÁ tem conta (ex.: oferta do site
           // para usuários do app): manda para "Entrar" em vez de "Criar conta".
           const authPage = searchParams.get("conta") === "1" ? "/login" : "/criar-conta";
-          router.push(`${authPage}?next=${encodeURIComponent(`/premium?checkout=${plan}&auth=1`)}`);
+          const pixParam = method === "pix" ? "&pix=1" : "";
+          router.push(`${authPage}?next=${encodeURIComponent(`/premium?checkout=${plan}${pixParam}&auth=1`)}`);
           return;
         }
         // Já voltou da autenticação e ainda deu 401: cai no erro normal (evita loop).
@@ -350,6 +352,21 @@ function PremiumPageContent() {
                 </>
               )}
             </button>
+
+            {/* Anual: alternativa de pagamento único no PIX */}
+            {selectedPlan === "annual" ? (
+              <button
+                onClick={() => {
+                  trackEvent("cta_click", null, { source: "premium_page_pix", plan: "annual" });
+                  void handleCheckout("annual", "pix");
+                }}
+                disabled={loading}
+                className="mt-2.5 w-full rounded-2xl border border-white/10 bg-white/[0.04] px-4 py-3 text-sm font-semibold text-white/80 transition hover:bg-white/[0.08] disabled:opacity-50"
+              >
+                Pagar com PIX · R$ 118,80
+                <span className="mt-0.5 block text-[11px] font-normal text-white/45">12 meses de Premium, sem renovação automática</span>
+              </button>
+            ) : null}
 
             {/* Garantias */}
             <div className="mt-5 space-y-2.5">

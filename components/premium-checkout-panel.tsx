@@ -240,6 +240,22 @@ export function PremiumCheckoutPanel({ origin, ctaSource, ctaLabel = "Assinar Pr
         {label}
       </button>
 
+      {/* Site + Anual: alternativa de pagamento único no PIX */}
+      {!isNative && selected === "annual" ? (
+        <button
+          type="button"
+          onClick={() => {
+            trackEvent("cta_click", null, { source: `${origin}_pix`, plan: "annual" });
+            if (!stripe.loading) void stripe.startCheckout("annual", "pix");
+          }}
+          disabled={locked}
+          className="mt-2.5 w-full rounded-2xl border border-white/10 bg-white/[0.04] px-4 py-3 text-sm font-semibold text-white/80 transition hover:bg-white/[0.08] disabled:opacity-50"
+        >
+          Pagar com PIX · R$ 118,80
+          <span className="mt-0.5 block text-[11px] font-normal text-white/45">12 meses de Premium, sem renovação automática</span>
+        </button>
+      ) : null}
+
       {/* Rodapé */}
       {isNative ? (
         // Texto obrigatório de assinatura (Apple 3.1.2 / Google Play)

@@ -1,5 +1,6 @@
 "use client";
 
+import { ChevronRight } from "lucide-react";
 import { Card } from "@/components/ui";
 import { trackEvent } from "@/lib/analytics-client";
 import { COMMUNITY_URL } from "@/lib/community";
@@ -18,7 +19,26 @@ export function WhatsAppIcon({ className = "h-5 w-5" }: { className?: string }) 
  * Card "Comunidade no WhatsApp" na tela de Perfil (abaixo do "Avalie o app").
  * Aparece para todo mundo (app e navegador).
  */
-export function CommunityCard() {
+export function CommunityCard({ variant = "card" }: { variant?: "card" | "row" } = {}) {
+  // Versão em linha, para a lista "Ajuda e comunidade" do Perfil.
+  if (variant === "row") {
+    return (
+      <a
+        href={COMMUNITY_URL}
+        target="_blank"
+        rel="noopener noreferrer"
+        onClick={() => trackEvent("cta_click", null, { source: "profile_community" })}
+        className="flex min-h-[52px] items-center gap-3 px-4 py-3 transition hover:bg-white/[0.03]"
+      >
+        <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-[14px] bg-[#25D366]/15">
+          <WhatsAppIcon className="h-5 w-5 text-[#25D366]" />
+        </span>
+        <span className="flex-1 text-sm font-medium text-white">Comunidade no WhatsApp</span>
+        <ChevronRight className="h-4 w-4 shrink-0 text-white/30" />
+      </a>
+    );
+  }
+
   return (
     <Card className="space-y-2 p-4">
       <div className="flex items-center gap-2">

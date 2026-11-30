@@ -6,6 +6,13 @@ import type Stripe from "stripe";
 import { notifyAccountEvent } from "@/lib/notify-user";
 import { pagamentoFalhouText } from "@/lib/notification-copy";
 import { queuePremiumCanceledEmail, queuePremiumWelcomeEmail } from "@/lib/strategic-emails";
+import { PIX_ANNUAL_DAYS } from "@/lib/premium-pricing";
+
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+// Erro que deve fazer o Stripe reenviar o evento (responde 500 em vez de 200).
+// Usado quando a pessoa pagou e não conseguimos liberar o acesso.
+class RetryableWebhookError extends Error {}
 
 export const dynamic = "force-dynamic";
 
@@ -152,6 +159,20 @@ async function handleCheckoutCompleted(session: Stripe.Checkout.Session) {
     return;
   }
 
+  // PIX anual (pagamento único). Se o PIX ainda não caiu, a liberação vem no
+  // evento checkout.session.async_payment_succeeded.
+  if (session.metadata?.type === "premium_pix") {
+    if (session.payment_status === "paid") {
+      await grantPixAnnualAccess(session);
+    } else {
+      logInfo("STRIPE_WEBHOOK", "PIX anual aguardando pagamento", {
+        session_id: session.id,
+        payment_status: session.payment_status,
+      });
+    }
+    return;
+  }
+
   const userId = session.metadata?.user_id;
   const plan = session.metadata?.plan as "monthly" | "annual" | undefined;
 
@@ -237,8 +258,158 @@ async function handleCheckoutCompleted(session: Stripe.Checkout.Session) {
     return;
   }
 
-  logInfo("STRIPE_WEBHOOK", "Assinatura ativada com sucesso", { user_id: userId, plan });
+  logInfo("STRIPE_WEBHOOK", "Assinatura ativada com sucesso", { user_id: userId, plan, status: subscription.status });
+  // Boas-vindas só com o pagamento confirmado (senão sai no invoice.payment_succeeded).
+  if (subscription.status === "active" || subscription.status === "trialing") {
+    queuePremiumWelcomeEmail(userId);
+  }
+}
+
+// ─── PIX anual (pagamento único de 12 meses) ────────────────────────────────
+// Libera 365 dias de Premium, ou soma +365 dias ao fim do período atual
+// (renovação antecipada não perde nenhum dia). Idempotente: cada checkout é
+// registrado uma única vez em premium_pix_payments.
+async function grantPixAnnualAccess(session: Stripe.Checkout.Session) {
+  const userId = session.metadata?.user_id;
+  const customerId =
+    typeof session.customer === "string" ? session.customer : session.customer?.id ?? null;
+  const paymentIntentId =
+    typeof session.payment_intent === "string" ? session.payment_intent : session.payment_intent?.id ?? null;
+
+  if (!userId || !customerId) {
+    logWarn("STRIPE_WEBHOOK", "PIX anual sem user_id ou customer", { session_id: session.id });
+    return;
+  }
+
+  const customFields = session.custom_fields ?? [];
+  const customerName = customFields.find((f) => f.key === "full_name")?.text?.value ?? null;
+  const customerCpf = customFields.find((f) => f.key === "cpf")?.text?.value ?? null;
+  const customerEmail = session.customer_details?.email ?? session.customer_email ?? null;
+
+  const supabase = getServiceRoleClient();
+
+  // 1. Registra o pagamento. Se já existe, este evento é repetido: não faz nada.
+  const { data: payment, error: paymentError } = await supabase
+    .from("premium_pix_payments")
+    .insert({
+      user_id: userId,
+      stripe_checkout_session_id: session.id,
+      stripe_payment_intent_id: paymentIntentId,
+      stripe_customer_id: customerId,
+      amount_cents: session.amount_total ?? 0,
+      days_granted: PIX_ANNUAL_DAYS,
+      customer_name: customerName,
+      customer_cpf: customerCpf,
+      customer_email: customerEmail,
+    })
+    .select("id")
+    .maybeSingle();
+
+  if (paymentError?.code === "23505") {
+    logInfo("STRIPE_WEBHOOK", "PIX anual já processado (ignorado)", { session_id: session.id });
+    return;
+  }
+  if (paymentError || !payment) {
+    logError("STRIPE_WEBHOOK", "Erro ao registrar pagamento PIX", { session_id: session.id, error: paymentError?.message });
+    throw new RetryableWebhookError("Falha ao registrar pagamento PIX");
+  }
+
+  // 2. Libera ou estende o acesso na tabela de assinaturas.
+  const { data: existing } = await supabase
+    .from("subscriptions")
+    .select("id, status, current_period_start, current_period_end")
+    .eq("user_id", userId)
+    .eq("payment_method", "pix")
+    .is("stripe_subscription_id", null)
+    .order("current_period_end", { ascending: false, nullsFirst: false })
+    .limit(1)
+    .maybeSingle();
+
+  const now = Date.now();
+  const currentEnd = existing?.current_period_end ? new Date(existing.current_period_end).getTime() : 0;
+  const stillActive = existing && (existing.status === "active" || existing.status === "past_due") && currentEnd > now;
+  const newEnd = new Date((stillActive ? currentEnd : now) + PIX_ANNUAL_DAYS * DAY_MS).toISOString();
+  const periodStart = stillActive && existing?.current_period_start ? existing.current_period_start : new Date(now).toISOString();
+
+  const accessData = {
+    user_id: userId,
+    stripe_customer_id: customerId,
+    stripe_subscription_id: null,
+    stripe_price_id: null,
+    plan: "annual",
+    status: "active",
+    current_period_start: periodStart,
+    current_period_end: newEnd,
+    canceled_at: null,
+    cancel_at_period_end: false,
+    customer_name: customerName,
+    customer_cpf: customerCpf,
+    customer_email: customerEmail,
+    payment_method: "pix",
+  };
+
+  const { error: accessError } = existing
+    ? await supabase.from("subscriptions").update(accessData).eq("id", existing.id)
+    : await supabase.from("subscriptions").insert(accessData);
+
+  if (accessError) {
+    logError("STRIPE_WEBHOOK", "Erro ao liberar Premium do PIX anual", { user_id: userId, error: accessError.message });
+    // Desfaz o registro para o reenvio do Stripe conseguir processar de novo.
+    await supabase.from("premium_pix_payments").delete().eq("id", payment.id);
+    throw new RetryableWebhookError("Falha ao liberar Premium do PIX anual");
+  }
+
+  logInfo("STRIPE_WEBHOOK", "Premium liberado via PIX anual", {
+    user_id: userId,
+    renewal: Boolean(stillActive),
+    access_until: newEnd,
+  });
   queuePremiumWelcomeEmail(userId);
+}
+
+// Reembolso de um PIX anual: tira os dias daquele pagamento.
+// Devolve true se o pagamento era um PIX anual.
+async function refundPixAnnualAccess(paymentIntentId: string): Promise<boolean> {
+  const supabase = getServiceRoleClient();
+
+  const { data: payment } = await supabase
+    .from("premium_pix_payments")
+    .select("id, user_id, status, days_granted")
+    .eq("stripe_payment_intent_id", paymentIntentId)
+    .maybeSingle();
+
+  if (!payment) return false;
+  if (payment.status === "refunded") return true;
+
+  await supabase
+    .from("premium_pix_payments")
+    .update({ status: "refunded", refunded_at: new Date().toISOString() })
+    .eq("id", payment.id);
+
+  const { data: access } = await supabase
+    .from("subscriptions")
+    .select("id, current_period_end")
+    .eq("user_id", payment.user_id)
+    .eq("payment_method", "pix")
+    .is("stripe_subscription_id", null)
+    .order("current_period_end", { ascending: false, nullsFirst: false })
+    .limit(1)
+    .maybeSingle();
+
+  if (access?.current_period_end) {
+    const newEnd = new Date(access.current_period_end).getTime() - (payment.days_granted ?? PIX_ANNUAL_DAYS) * DAY_MS;
+    const ended = newEnd <= Date.now();
+    await supabase
+      .from("subscriptions")
+      .update({
+        current_period_end: new Date(newEnd).toISOString(),
+        ...(ended ? { status: "canceled", canceled_at: new Date().toISOString() } : {}),
+      })
+      .eq("id", access.id);
+  }
+
+  logInfo("STRIPE_WEBHOOK", "PIX anual reembolsado", { user_id: payment.user_id, payment_intent_id: paymentIntentId });
+  return true;
 }
 
 // Extrai o subscription ID da fatura (API 2026-03-25.dahlia — subscription ficou em parent)
@@ -310,6 +481,12 @@ async function handleInvoicePaymentSucceeded(invoice: Stripe.Invoice) {
     }
 
     logInfo("STRIPE_WEBHOOK", "Assinatura renovada", { user_id: userId });
+    // 1ª cobrança confirmada depois do checkout (ex.: pagamento que demorou):
+    // garante as boas-vindas. Só na fatura de criação — renovações de quem já
+    // assinava antes do e-mail existir não podem receber "boas-vindas".
+    if (invoice.billing_reason === "subscription_create") {
+      queuePremiumWelcomeEmail(userId);
+    }
   } else {
     // Não existe ainda — cria (safety net caso checkout.session.completed falhe)
     if (!plan || !customerId) {
@@ -488,6 +665,9 @@ async function handleChargeRefunded(charge: Stripe.Charge) {
     return;
   }
 
+  // PIX anual reembolsado: tira os 365 dias daquele pagamento.
+  if (await refundPixAnnualAccess(paymentIntentId)) return;
+
   const supabase = getServiceRoleClient();
 
   const { error } = await supabase
@@ -558,10 +738,26 @@ export async function POST(request: NextRequest) {
         await handleChargeRefunded(event.data.object as Stripe.Charge);
         break;
 
+      // PIX confirmado depois do fim do checkout.
+      case "checkout.session.async_payment_succeeded": {
+        const session = event.data.object as Stripe.Checkout.Session;
+        if (session.metadata?.type === "premium_pix") {
+          await grantPixAnnualAccess(session);
+        } else {
+          logInfo("STRIPE_WEBHOOK", "async_payment_succeeded fora do PIX anual (ignorado)", { session_id: session.id });
+        }
+        break;
+      }
+
       default:
         logInfo("STRIPE_WEBHOOK", `Evento ignorado: ${event.type}`);
     }
   } catch (error) {
+    // Pagou e o acesso não foi liberado: pede ao Stripe para reenviar.
+    if (error instanceof RetryableWebhookError) {
+      logError("STRIPE_WEBHOOK", "Erro com reenvio pedido ao Stripe", { event_type: event.type, event_id: event.id, error: error.message });
+      return NextResponse.json({ error: "Retry" }, { status: 500 });
+    }
     logError("STRIPE_WEBHOOK", "Erro ao processar evento", {
       event_type: event.type,
       event_id: event.id,

@@ -1,7 +1,7 @@
 "use client";
 
 import { useState } from "react";
-import { Star } from "lucide-react";
+import { ChevronRight, Star } from "lucide-react";
 import { Card } from "@/components/ui";
 import { openStoreReview, useCanShowStoreButton } from "@/lib/app-review";
 
@@ -15,7 +15,7 @@ import { openStoreReview, useCanShowStoreButton } from "@/lib/app-review";
  *
  * Ao tocar, abre a página da loja para avaliar.
  */
-export function RateAppCard() {
+export function RateAppCard({ variant = "card" }: { variant?: "card" | "row" } = {}) {
   const canShow = useCanShowStoreButton();
   const [opening, setOpening] = useState(false);
 
@@ -29,6 +29,26 @@ export function RateAppCard() {
     } finally {
       setOpening(false);
     }
+  }
+
+  // Versão em linha, para a lista "Ajuda e comunidade" do Perfil.
+  if (variant === "row") {
+    return (
+      <button
+        type="button"
+        onClick={() => void handleClick()}
+        disabled={opening}
+        className="flex min-h-[52px] w-full items-center gap-3 px-4 py-3 text-left transition hover:bg-white/[0.03] disabled:opacity-60"
+      >
+        <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-[14px] bg-primary/15">
+          <Star className="h-5 w-5 text-primary" />
+        </span>
+        <span className="flex-1 text-sm font-medium text-white">
+          {opening ? "Abrindo a loja..." : "Avaliar o app"}
+        </span>
+        <ChevronRight className="h-4 w-4 shrink-0 text-white/30" />
+      </button>
+    );
   }
 
   return (

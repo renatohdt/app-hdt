@@ -1,6 +1,7 @@
 "use client";
 
-import { CheckCircle, ChevronRight, Sparkles } from "lucide-react";
+import { ChevronRight } from "lucide-react";
+import { avatarSrc } from "@/lib/avatar";
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
 import { Suspense, useEffect, useRef } from "react";
@@ -80,6 +81,8 @@ function SuccessContent() {
   const plan = searchParams.get("plan");
   const isProgram = Boolean(searchParams.get("program"));
   const sessionId = searchParams.get("session_id");
+  // PIX anual (pagamento único de 12 meses).
+  const isPix = searchParams.get("pix") === "1";
   const firedRef = useRef(false);
 
   useEffect(() => {
@@ -102,25 +105,17 @@ function SuccessContent() {
   return (
     <main className="flex min-h-screen min-h-[100dvh] flex-col items-center justify-center bg-spotlight px-4 py-12">
       <div className="mx-auto w-full max-w-sm text-center">
-        {/* Ícone de sucesso */}
-        <div className="mb-6 flex justify-center">
-          <div className="relative">
-            <div className="absolute inset-0 animate-ping rounded-full bg-primary/20" />
-            <div className="relative flex h-20 w-20 items-center justify-center rounded-full border border-primary/30 bg-primary/10">
-              <CheckCircle size={40} className="text-primary" strokeWidth={1.5} />
-            </div>
-          </div>
+        {/* Rosto do Renato (mesmo avatar usado no app) */}
+        <div className="mb-5 flex justify-center">
+          <img src={avatarSrc("joinha")} alt="" className="h-auto w-[132px]" />
         </div>
 
         {/* Mensagem principal — genérica para assinatura e programa */}
-        <div className="mb-2 inline-flex items-center gap-2 rounded-full border border-primary/30 bg-primary/10 px-3 py-1 text-xs font-semibold text-primary">
-          <Sparkles size={12} />
-          Acesso ativado!
-        </div>
-
-        <h1 className="mt-4 text-2xl font-bold tracking-tight text-white">Pagamento confirmado 🎉</h1>
-        <p className="mt-2 text-sm text-white/60">
-          Tudo certo! Seu acesso já está liberado. É só abrir seu treino e começar. 💪
+        <h1 className="text-2xl font-bold tracking-tight text-white">Pagamento confirmado</h1>
+        <p className="mt-2 text-sm leading-relaxed text-white/60">
+          {isPix
+            ? "PIX recebido. Seu Premium vale por 12 meses. Se ainda aparecer o plano gratuito, espere alguns segundos e atualize."
+            : "Tudo certo, seu acesso já está liberado. Agora é comigo: abra seu treino e bora começar."}
         </p>
 
         {/* CTA */}

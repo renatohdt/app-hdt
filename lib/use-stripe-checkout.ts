@@ -21,23 +21,25 @@ export function useStripeCheckout(source: string) {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  async function startCheckout(plan: PremiumPeriod) {
+  // method "pix": só no anual — pagamento único de 12 meses (sem renovação).
+  async function startCheckout(plan: PremiumPeriod, method: "card" | "pix" = "card") {
     setError(null);
     setLoading(true);
 
     const value = WEB_PREMIUM_PRICES[plan];
-    trackEvent("checkout_started", null, { plan, value, source });
+    trackEvent("checkout_started", null, { plan, value, source, method });
     trackMetaInitiateCheckout({ value, currency: "BRL", content_name: `Premium ${plan}` });
 
     try {
       const response = await fetchWithAuth("/api/stripe/checkout", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ plan }),
+        body: JSON.stringify({ plan, method }),
       });
 
       if (response.status === 401) {
-        router.push(`/criar-conta?next=${encodeURIComponent(`/premium?checkout=${plan}&auth=1`)}`);
+        const pixParam = method === "pix" ? "&pix=1" : "";
+        router.push(`/criar-conta?next=${encodeURIComponent(`/premium?checkout=${plan}${pixParam}&auth=1`)}`);
         return;
       }
 

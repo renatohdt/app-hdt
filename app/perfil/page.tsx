@@ -1,7 +1,7 @@
 "use client";
 
 import clsx from "clsx";
-import { Bell, CalendarDays, ChevronRight, CreditCard, Crown, Dumbbell, Lock, Ruler, Shield, Sparkles, Target, UserRound, Weight, X } from "lucide-react";
+import { BarChart3, Bell, ChevronRight, CreditCard, Crown, Dumbbell, Lock, MessageSquare, Shield, Sparkles, Target, UserRound, Weight, X } from "lucide-react";
 import Link from "next/link";
 import { Dispatch, InputHTMLAttributes, ReactNode, SetStateAction, useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
@@ -13,7 +13,8 @@ import type { ComponentProps } from "react";
 import { computeAgeFromBirthDate } from "@/lib/age";
 import { UpsellModal } from "@/components/upsell-modal";
 import { useSubscription } from "@/components/use-subscription";
-import { SubscriptionCard } from "@/components/subscription-card";
+import { getPlanLabel, SubscriptionCard, type FreePlanUsage } from "@/components/subscription-card";
+import { ReferralCard } from "@/components/referral-card";
 import { RateAppCard } from "@/components/rate-app-card";
 import { CommunityCard } from "@/components/community-card";
 import { DownloadAppCard } from "@/components/download-app-card";
@@ -28,6 +29,12 @@ import { formatBodyTypeLabel } from "@/lib/body-type";
 import { signOutAndRedirect } from "@/lib/client-signout";
 import { RegenerateProgramFlow } from "@/components/regenerate-program-flow";
 import { LevelReassessment } from "@/components/level-reassessment";
+import { AchievementsModal } from "@/components/achievements-modal";
+import { PHASE_COLORS } from "@/components/level-badge";
+import { readCachedWorkoutData } from "@/components/use-workout-app-state";
+import { getAllAchievementsUnified } from "@/lib/achievements";
+import type { AppWorkoutData } from "@/lib/app-workout";
+import type { UserPhase } from "@/lib/user-level";
 import { isSupabaseConfigured, supabase } from "@/lib/supabase";
 
 // Painel de medidas usa gráficos (Recharts): carrega em pedaço separado.
@@ -61,9 +68,13 @@ type ProfilePayload = {
   memberSince?: string | null;
   excludedExercises?: Array<{ exerciseId: string; exerciseName: string }>;
   totalWorkoutsAllTime?: number;
+  totalWeightIncreasesAllTime?: number;
   lastWorkoutGeneratedAt?: string | null;
   currentPhase?: string | null;
   phaseLabel?: string | null;
+  xpPoints?: number | null;
+  freeProgramsUsed?: number;
+  freeProgramsLimit?: number;
 };
 
 type ProfileFormState = {
@@ -258,6 +269,33 @@ export default function PerfilPage() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [payload]);
 
+  // Conquistas: vêm do treino já salvo no aparelho (dashboard). Se não houver
+  // cópia salva, o card de conquistas simplesmente não aparece.
+  const [cachedWorkoutData, setCachedWorkoutData] = useState<AppWorkoutData | null>(null);
+  const [showAchievements, setShowAchievements] = useState(false);
+  // Premium: detalhes da assinatura (gerenciar/cancelar) ficam recolhidos.
+  const [showSubscriptionDetails, setShowSubscriptionDetails] = useState(false);
+  const profileUserId = payload?.user.id;
+  useEffect(() => {
+    if (!profileUserId) return;
+    setCachedWorkoutData(readCachedWorkoutData(profileUserId));
+  }, [profileUserId]);
+
+  // Link do e-mail "Trocar meu cartão" (/perfil?cartao=1): no navegador, abre o
+  // portal do Stripe sozinho para quem assina pelo Stripe.
+  const openedCardLinkRef = useRef(false);
+  useEffect(() => {
+    if (!payload || subscriptionLoading || openedCardLinkRef.current) return;
+    const params = new URLSearchParams(window.location.search);
+    if (params.get("cartao") !== "1") return;
+    openedCardLinkRef.current = true;
+    window.history.replaceState(null, "", "/perfil");
+    if (!isNative && subscription?.isPremium && subscription.source === "stripe") {
+      void handleManageSubscription();
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [payload, subscriptionLoading]);
+
   // ── Seletor unificado de estilo de treino ───────────────────────────────
   // 1 estilo (ou "Personal Escolhe") é grátis; 2+ estilos é Premium.
   const isPremiumUser = Boolean(subscription?.isPremium);
@@ -322,6 +360,12 @@ export default function PerfilPage() {
         const user = session?.user;
 
         if (!user?.id) {
+          // Veio do e-mail "Trocar meu cartão" sem estar logado no navegador:
+          // passa pelo login e volta para cá (o login aceita ?next=).
+          if (new URLSearchParams(window.location.search).get("cartao") === "1") {
+            router.replace(`/login?next=${encodeURIComponent("/perfil?cartao=1")}`);
+            return;
+          }
           router.replace("/");
           return;
         }
@@ -708,20 +752,85 @@ export default function PerfilPage() {
 
   // Plano Atual — origem certa (site, App Store, Google Play, cortesia) e
   // ações de cada uma. Ver components/subscription-card.tsx.
-  const planSection = (
+  // Free: card com medidores de uso (sem título de seção, borda dourada).
+  const freePlanUsage: FreePlanUsage | null =
+    payload && !isPremiumUser
+      ? {
+          programsUsed: payload.freeProgramsUsed ?? 1,
+          programsLimit: payload.freeProgramsLimit ?? 2,
+          replacementsUsed: cachedWorkoutData ? cachedWorkoutData.replacementCount : null,
+          replacementsLimit: 2,
+          weightIncreases: payload.totalWeightIncreasesAllTime ?? 0
+        }
+      : null;
+  const planSection = freePlanUsage ? (
+    <Card className="!border-premium/35 !bg-premium/[0.05] p-4">
+      <SubscriptionCard
+        subscription={subscription}
+        usage={freePlanUsage}
+        isNative={isNative}
+        formatDate={formatSubscriptionDate}
+        onManageStripe={() => void handleManageSubscription()}
+        isManagingStripe={isManagingSubscription}
+      />
+    </Card>
+  ) : (
+    // Premium: no fim da página, uma linha discreta "Minha assinatura". Os
+    // detalhes (gerenciar/cancelar) abrem ao tocar. O card fica sempre montado
+    // (só escondido) para não perder o estado de cancelar/reativar.
     <div className="space-y-2">
-      <p className="text-[10px] font-semibold uppercase tracking-[0.22em] text-white/36">Plano Atual</p>
-      <Card className="p-4">
-        <SubscriptionCard
-          subscription={subscription}
-          isNative={isNative}
-          formatDate={formatSubscriptionDate}
-          onManageStripe={() => void handleManageSubscription()}
-          isManagingStripe={isManagingSubscription}
-        />
+      <p className="text-[10px] font-semibold uppercase tracking-[0.22em] text-white/36">Assinatura</p>
+      <Card className="overflow-hidden p-0">
+        <button
+          type="button"
+          onClick={() => setShowSubscriptionDetails((value) => !value)}
+          aria-expanded={showSubscriptionDetails}
+          className="flex min-h-[52px] w-full items-center gap-3 px-4 py-3 text-left transition hover:bg-white/[0.03]"
+        >
+          <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-[14px] bg-premium/15">
+            <Crown className="h-5 w-5 text-premium" />
+          </div>
+          <p className="flex-1 text-sm font-medium text-white">Minha assinatura</p>
+          {subscription?.isPremium ? (
+            <p className="max-w-[55%] truncate text-[13px] text-white/50">{getPlanLabel(subscription)}</p>
+          ) : null}
+          <ChevronRight
+            className={clsx("h-4 w-4 shrink-0 text-white/30 transition-transform", showSubscriptionDetails && "rotate-90")}
+          />
+        </button>
+        <div className={clsx("border-t border-white/8 px-4 pb-4", !showSubscriptionDetails && "hidden")}>
+          <SubscriptionCard
+            subscription={subscription}
+            isNative={isNative}
+            formatDate={formatSubscriptionDate}
+            onManageStripe={() => void handleManageSubscription()}
+            isManagingStripe={isManagingSubscription}
+          />
+        </div>
       </Card>
     </div>
   );
+
+  // Questionário "Rever meu nível" — usado na edição de Dados de Treino e
+  // também na linha "Nível" da tela principal do Perfil.
+  const levelReassessElement = showLevelReassess && payload ? (
+      <LevelReassessment
+        userId={payload.user.id}
+        currentPhaseLabel={payload.phaseLabel ?? "Iniciante"}
+        goal={payload.answers.goal ?? null}
+        activeLocation={payload.answers.location ?? "home"}
+        markedLocations={payload.answers.locations ?? null}
+        lastWorkoutGeneratedAt={payload.lastWorkoutGeneratedAt}
+        onClose={() => setShowLevelReassess(false)}
+        onApplied={(phase, phaseLabel) => {
+          const nextPayload = { ...payload, currentPhase: phase, phaseLabel };
+          setPayload(nextPayload);
+          writeProfileCache(payload.user.id, nextPayload);
+          invalidateWorkoutCache();
+        }}
+        onGenerated={() => router.push("/treino")}
+      />
+  ) : null;
 
   // ── Loading / signing out ───────────────────────────────────────────────────
 
@@ -1107,24 +1216,7 @@ export default function PerfilPage() {
       {showPremiumStyleModal ? (
         <UpsellModal reason="combine_styles_locked" onClose={() => setShowPremiumStyleModal(false)} />
       ) : null}
-      {showLevelReassess ? (
-        <LevelReassessment
-          userId={payload.user.id}
-          currentPhaseLabel={payload.phaseLabel ?? "Iniciante"}
-          goal={payload.answers.goal ?? null}
-          activeLocation={payload.answers.location ?? "home"}
-          markedLocations={payload.answers.locations ?? null}
-          lastWorkoutGeneratedAt={payload.lastWorkoutGeneratedAt}
-          onClose={() => setShowLevelReassess(false)}
-          onApplied={(phase, phaseLabel) => {
-            const nextPayload = { ...payload, currentPhase: phase, phaseLabel };
-            setPayload(nextPayload);
-            writeProfileCache(payload.user.id, nextPayload);
-            invalidateWorkoutCache();
-          }}
-          onGenerated={() => router.push("/treino")}
-        />
-      ) : null}
+      {levelReassessElement}
       </AppShell>
     );
   }
@@ -1132,65 +1224,83 @@ export default function PerfilPage() {
   // ── Profile view ────────────────────────────────────────────────────────────
 
   const userInitial = (payload.user.name?.[0] ?? "U").toUpperCase();
+  // Resumo do topo: objetivo · dias · tempo (sem o local, que pode ser mais de um no Premium).
+  const profileSummary = [
+    payload.answers.goal ? formatGoal(payload.answers.goal) : null,
+    payload.answers.days ? `${payload.answers.days}x por semana` : null,
+    payload.answers.time ? `${payload.answers.time} min` : null
+  ]
+    .filter(Boolean)
+    .join(" · ");
+  // Cores do nível (mesmas do selo do dashboard).
+  const phaseColors =
+    payload.currentPhase && payload.currentPhase in PHASE_COLORS
+      ? PHASE_COLORS[payload.currentPhase as UserPhase]
+      : null;
+  const achievementsSummary = cachedWorkoutData
+    ? (() => {
+        const groups = getAllAchievementsUnified(
+          cachedWorkoutData.totalWorkoutsAllTime,
+          cachedWorkoutData.totalWeightIncreasesAllTime,
+          cachedWorkoutData.consistencyStats,
+          cachedWorkoutData.totalGoalsCompleted,
+          cachedWorkoutData.referralAchievementUnlocked
+        );
+        return {
+          unlocked: groups.reduce((sum, g) => sum + g.achievements.filter((a) => a.unlocked).length, 0),
+          total: groups.reduce((sum, g) => sum + g.achievements.length, 0)
+        };
+      })()
+    : null;
 
   return (
     <AppShell>
       <AppSessionTracker userId={payload.user.id} source="profile" />
 
-      {/* Cabeçalho */}
-      <div className="space-y-1">
-        <h1 className="text-[1.9rem] font-semibold leading-tight text-white">Perfil</h1>
-        <p className="text-sm text-white/56">Gerencie seus dados e preferências</p>
-      </div>
-
-      {/* Card do usuário */}
-      <div className="rounded-[20px] border border-primary/20 bg-primary/10 p-4">
-        <div className="flex items-start gap-3.5">
-          <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-full bg-primary text-lg font-bold text-black">
-            {userInitial}
-          </div>
-          <div className="min-w-0 space-y-1">
-            <p className="font-semibold leading-snug text-white">{payload.user.name || "Sem nome"}</p>
-            <p className="text-[13px] text-white/60">{payload.user.email || "Sem e-mail"}</p>
-            <div className="flex flex-wrap gap-1.5 pt-0.5">
-              <span className="rounded-full bg-primary/25 px-2.5 py-0.5 text-[11px] font-semibold text-primary">
-                {payload.phaseLabel ?? getLevelBadge(payload.answers.goal)}
-              </span>
-              <span className="rounded-full border border-white/12 bg-white/5 px-2.5 py-0.5 text-[11px] text-white/65">
-                {formatGoal(payload.answers.goal)}
-              </span>
-              {payload.answers.age ? (
-                <span className="rounded-full border border-white/12 bg-white/5 px-2.5 py-0.5 text-[11px] text-white/65">
-                  {payload.answers.age} anos
-                </span>
-              ) : null}
-              {payload.answers.focusRegion && payload.answers.focusRegion !== "balanced" ? (
-                <span className="rounded-full border border-white/12 bg-white/5 px-2.5 py-0.5 text-[11px] text-white/65">
-                  Ênfase em: {formatFocusRegion(payload.answers.focusRegion)}
-                </span>
-              ) : null}
-            </div>
-          </div>
+      {/* Cabeçalho: identidade do usuário */}
+      <h1 className="text-[1.4rem] font-semibold leading-tight text-white">Perfil</h1>
+      <div className="flex flex-col items-center gap-2.5 text-center">
+        <div className={clsx("flex h-[84px] w-[84px] items-center justify-center rounded-full border-[3px] bg-white/[0.06] text-3xl font-bold text-primary", phaseColors?.ring ?? "border-primary/40")}>
+          {userInitial}
         </div>
+        <div className="min-w-0 max-w-full">
+          <p className="truncate text-xl font-bold text-white">{payload.user.name || "Sem nome"}</p>
+          {profileSummary ? <p className="mt-1 text-[13px] text-white/60">{profileSummary}</p> : null}
+        </div>
+        <span className={clsx("inline-flex items-center gap-2 rounded-full px-3 py-1", phaseColors?.badge ?? "bg-primary/15")}>
+          {phaseColors ? <span className={clsx("h-2 w-2 rounded-full", phaseColors.dot)} /> : null}
+          <span className={clsx("text-xs font-semibold", phaseColors?.text ?? "text-primary")}>
+            {payload.phaseLabel ?? getLevelBadge(payload.answers.goal)}
+          </span>
+          {typeof payload.xpPoints === "number" ? (
+            <span className="text-xs text-white/50">· {payload.xpPoints.toLocaleString("pt-BR")} XP</span>
+          ) : null}
+        </span>
       </div>
 
-      {/* Estatísticas rápidas */}
-      <div className="grid grid-cols-3 gap-2.5">
-        <StatCard
-          icon={<Weight className="h-4 w-4 text-white/30" />}
-          value={payload.answers.weight ? `${payload.answers.weight} kg` : "—"}
-          label="Peso"
-        />
-        <StatCard
-          icon={<Ruler className="h-4 w-4 text-white/30" />}
-          value={payload.answers.height ? `${payload.answers.height} cm` : "—"}
-          label="Altura"
-        />
-        <StatCard
-          icon={<CalendarDays className="h-4 w-4 text-white/30" />}
-          value={payload.answers.days ? `${payload.answers.days}x` : "—"}
-          label="Dias/sem"
-        />
+      {/* Números que motivam: treinos, cargas aumentadas e conquistas */}
+      <div className={clsx("grid gap-2.5", achievementsSummary ? "grid-cols-3" : "grid-cols-2")}>
+        <Link href="/calendario" className="rounded-[16px] border border-white/8 bg-white/[0.03] px-2 py-3 text-center transition hover:border-primary/30">
+          <p className="text-[1.35rem] font-bold leading-tight text-white">{payload.totalWorkoutsAllTime ?? 0}</p>
+          <p className="mt-0.5 text-[11px] text-white/50">Treinos</p>
+        </Link>
+        <Link href="/calendario" className="rounded-[16px] border border-white/8 bg-white/[0.03] px-2 py-3 text-center transition hover:border-primary/30">
+          <p className="text-[1.35rem] font-bold leading-tight text-amber-300">{payload.totalWeightIncreasesAllTime ?? 0}</p>
+          <p className="mt-0.5 text-[11px] text-white/50">Cargas aumentadas</p>
+        </Link>
+        {achievementsSummary ? (
+          <button
+            type="button"
+            onClick={() => setShowAchievements(true)}
+            className="rounded-[16px] border border-white/8 bg-white/[0.03] px-2 py-3 text-center transition hover:border-primary/30"
+          >
+            <p className="text-[1.35rem] font-bold leading-tight text-white">
+              {achievementsSummary.unlocked}
+              <span className="text-sm font-semibold text-white/35">/{achievementsSummary.total}</span>
+            </p>
+            <p className="mt-0.5 text-[11px] text-white/50">Conquistas</p>
+          </button>
+        ) : null}
       </div>
 
       {feedback ? <FeedbackBanner feedback={feedback} /> : null}
@@ -1200,37 +1310,46 @@ export default function PerfilPage() {
         <p className="text-[10px] font-semibold uppercase tracking-[0.22em] text-white/36">Meus Dados</p>
         <Card className="overflow-hidden p-0">
           <SettingsRow
-            icon={<UserRound className="h-5 w-5 text-primary" />}
-            title="Minha Conta"
-            subtitle={`${payload.user.name || "—"} · ${payload.user.email || "—"}`}
-            onClick={() => openSection("personal")}
-          />
-          <SettingsRow
             icon={<Weight className="h-5 w-5 text-primary" />}
-            title="Dados Físicos"
-            subtitle={`${formatBodyType(payload.answers.body_type ?? payload.answers.body_type_raw ?? payload.answers.wrist)} · ${payload.answers.weight ?? "—"}kg · ${payload.answers.height ?? "—"}cm`}
+            title="Corpo"
+            value={`${payload.answers.weight ?? "—"} kg · ${payload.answers.height ?? "—"} cm`}
             onClick={() => openSection("physical")}
           />
           <SettingsRow
             icon={<Target className="h-5 w-5 text-primary" />}
-            title="Dados de Treino"
-            subtitle={`${formatGoal(payload.answers.goal)} · ${payload.answers.days ?? "—"}x/sem · Intensificar: ${formatFocusRegion(payload.answers.focusRegion)}`}
+            title="Treino"
+            value={`${formatGoal(payload.answers.goal)} · ${payload.answers.days ?? "—"}x`}
             onClick={() => openSection("training")}
+          />
+          <SettingsRow
+            icon={<BarChart3 className="h-5 w-5 text-primary" />}
+            title="Nível"
+            value={payload.phaseLabel ?? "Rever nível"}
+            onClick={() => setShowLevelReassess(true)}
+          />
+          <SettingsRow
+            icon={<UserRound className="h-5 w-5 text-primary" />}
+            title="Conta"
+            value="Nome e e-mail"
+            onClick={() => openSection("personal")}
             isLast
           />
         </Card>
       </div>
 
       {/* Plano Atual: no free fica aqui (é onde está o upgrade); depois da
-          compra desce para baixo do "Avalie o app". */}
+          compra desce para o fim da página, como "Minha assinatura". */}
       {!isPremiumUser ? planSection : null}
+
+      {/* Indique e Ganhe — só para o Free (mesmo card do Dashboard) */}
+      {!isPremiumUser ? <ReferralCard /> : null}
 
       {/* Baixe o app — só para quem usa pelo navegador */}
       {!isNative ? <DownloadAppCard /> : null}
 
-      {/* Preferências */}
+      {/* App */}
       <div className="space-y-2">
-        <p className="text-[10px] font-semibold uppercase tracking-[0.22em] text-white/36">Preferências</p>
+        <p className="text-[10px] font-semibold uppercase tracking-[0.22em] text-white/36">App</p>
         <Card className="overflow-hidden p-0">
           <div className="flex items-center gap-3 border-b border-white/8 px-4 py-3.5">
             <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-[14px] bg-primary/15">
@@ -1264,56 +1383,53 @@ export default function PerfilPage() {
             <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-[14px] bg-primary/15">
               <Shield className="h-5 w-5 text-primary" />
             </div>
-            <span className="flex-1 text-sm font-medium text-white">Privacidade</span>
+            <span className="flex-1 text-sm font-medium text-white">Privacidade e dados</span>
             <ChevronRight className="h-4 w-4 text-white/30" />
           </Link>
         </Card>
       </div>
 
 
-      {/* Quem é o seu personal */}
-      <Link href="/perfil/personal" className="block">
-        <Card className="flex items-center gap-3 p-3 pr-4 transition hover:border-primary/30">
-          <img src={avatarSrc("neutro")} alt="" className="-my-1 h-auto w-[72px] shrink-0" />
-          <div className="min-w-0 flex-1">
-            <p className="text-[10px] font-semibold uppercase tracking-[0.22em] text-primary">Seu personal</p>
-            <p className="mt-0.5 text-sm font-semibold text-white">Quem está por trás do seu treino</p>
-          </div>
-          <ChevronRight className="h-4 w-4 shrink-0 text-white/30" />
+      {/* Ajuda e comunidade — lista agrupada (divide-y evita borda sobrando
+          quando o "Avaliar o app" não aparece, ex.: navegador) */}
+      <div className="space-y-2">
+        <p className="text-[10px] font-semibold uppercase tracking-[0.22em] text-white/36">Ajuda e comunidade</p>
+        <Card className="divide-y divide-white/8 overflow-hidden p-0">
+          <Link href="/perfil/personal" className="flex items-center gap-3 py-1.5 pl-2 pr-4 transition hover:bg-white/[0.03]">
+            <img src={avatarSrc("neutro")} alt="" className="h-auto w-[72px] shrink-0 self-center" />
+            <div className="min-w-0 flex-1">
+              <p className="text-sm font-medium text-white">Seu personal</p>
+              <p className="text-xs text-white/50">Quem está por trás do seu treino</p>
+            </div>
+            <ChevronRight className="h-4 w-4 shrink-0 text-white/30" />
+          </Link>
+          <CommunityCard variant="row" />
+          <a
+            href="https://horadotreino.com.br/fale-conosco/"
+            target="_blank"
+            rel="noopener noreferrer"
+            className="flex min-h-[52px] items-center gap-3 px-4 py-3 transition hover:bg-white/[0.03]"
+          >
+            <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-[14px] bg-primary/15">
+              <MessageSquare className="h-5 w-5 text-primary" />
+            </div>
+            <span className="flex-1 text-sm font-medium text-white">Falar com a gente</span>
+            <span className="text-[13px] text-white/50">Bugs e ideias</span>
+            <ChevronRight className="h-4 w-4 shrink-0 text-white/30" />
+          </a>
+          <RateAppCard variant="row" />
         </Card>
-      </Link>
-
-      {/* Fale Conosco */}
-      <Card className="space-y-2 p-4">
-        <p className="text-[10px] font-semibold uppercase tracking-[0.22em] text-primary">Fale Conosco</p>
-        <p className="text-[13px] leading-5 text-white/62">
-          Achou algum bug, tem alguma sugestão... entre em contato!
-        </p>
-        <a
-          href="https://horadotreino.com.br/fale-conosco/"
-          target="_blank"
-          rel="noopener noreferrer"
-          className="inline-flex items-center gap-1.5 text-sm font-semibold text-primary transition hover:text-primary/80"
-        >
-          Entrar em contato →
-        </a>
-      </Card>
-
-      {/* Avalie o app (aparece só no app Android; iOS quando publicado) */}
-      <RateAppCard />
-
-      {/* Comunidade no WhatsApp (todos) */}
-      <CommunityCard />
+      </div>
 
       {isPremiumUser ? planSection : null}
 
       {/* Sair da conta */}
-      <div className="pt-1">
+      <div className="flex justify-center pt-1">
         <button
           type="button"
           onClick={handleLogout}
           disabled={isSigningOut || isSaving}
-          className="text-sm text-white/40 transition hover:text-red-400 disabled:opacity-50"
+          className="min-h-11 px-4 text-sm font-medium text-red-400/90 transition hover:text-red-400 disabled:opacity-50"
         >
           {isSigningOut ? "Saindo..." : "Sair da conta"}
         </button>
@@ -1321,6 +1437,12 @@ export default function PerfilPage() {
 
       {showWorkoutUpsell ? (
         <UpsellModal reason="generate_workout" onClose={() => setShowWorkoutUpsell(false)} />
+      ) : null}
+
+      {levelReassessElement}
+
+      {showAchievements && cachedWorkoutData ? (
+        <AchievementsModal data={cachedWorkoutData} onClose={() => setShowAchievements(false)} />
       ) : null}
 
       {showRegeneratePrompt ? (
@@ -1403,26 +1525,16 @@ function SelectField({
   );
 }
 
-function StatCard({ icon, value, label }: { icon: ReactNode; value: string; label: string }) {
-  return (
-    <div className="rounded-[20px] border border-white/10 bg-white/[0.03] p-3 text-center">
-      <div className="flex justify-center">{icon}</div>
-      <p className="mt-1.5 text-[1.05rem] font-semibold leading-none text-white">{value}</p>
-      <p className="mt-1 text-[11px] text-white/50">{label}</p>
-    </div>
-  );
-}
-
 function SettingsRow({
   icon,
   title,
-  subtitle,
+  value,
   onClick,
   isLast = false
 }: {
   icon: ReactNode;
   title: string;
-  subtitle: string;
+  value?: string;
   onClick: () => void;
   isLast?: boolean;
 }) {
@@ -1431,17 +1543,15 @@ function SettingsRow({
       type="button"
       onClick={onClick}
       className={clsx(
-        "flex w-full items-center gap-3 px-4 py-3.5 text-left transition hover:bg-white/[0.03]",
+        "flex min-h-[52px] w-full items-center gap-3 px-4 py-3 text-left transition hover:bg-white/[0.03]",
         !isLast && "border-b border-white/8"
       )}
     >
       <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-[14px] bg-primary/15">
         {icon}
       </div>
-      <div className="min-w-0 flex-1">
-        <p className="text-sm font-medium text-white">{title}</p>
-        <p className="mt-0.5 truncate text-xs text-white/46">{subtitle}</p>
-      </div>
+      <p className="flex-1 text-sm font-medium text-white">{title}</p>
+      {value ? <p className="max-w-[55%] truncate text-[13px] text-white/50">{value}</p> : null}
       <ChevronRight className="h-4 w-4 shrink-0 text-white/30" />
     </button>
   );

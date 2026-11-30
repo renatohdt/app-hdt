@@ -26,7 +26,8 @@ export type EmailKind =
   | "premium_canceled" // cancelou o plano
   | "milestone_10_workouts" // concluiu 10 treinos
   | "premium_interest" // tocou em "Tenho interesse" no Premium (app)
-  | "program_interest"; // tocou em "Tenho interesse" em um Programa (app)
+  | "program_interest" // tocou em "Tenho interesse" em um Programa (app)
+  | "card_update_link"; // pediu no app o link para trocar o cartão (assinante Stripe)
 
 // E-mails de marketing só vão para quem aceitou receber (consentimento
 // "marketing", LGPD). Os demais são avisos sobre a conta/assinatura.
