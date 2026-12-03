@@ -1996,6 +1996,16 @@ function ensureSessionWarmup(input: {
   return [warmup, ...input.exercises];
 }
 
+// Mobilidade pode sair por TEMPO ou por REPETIÇÃO (regra do Renato, dez/2026):
+// o app sorteia em cada exercício. Tempo: 40s (treinos acima de 50 min) ou 30s.
+// Repetição: sempre a faixa 10-15 (não fixamos um número por exercício).
+const MOBILITY_REPS_PRESCRIPTION = "10-15 repetições";
+
+function pickMobilityPrescription(strategy: WorkoutStrategy) {
+  if (Math.random() < 0.5) return MOBILITY_REPS_PRESCRIPTION;
+  return strategy.timeBudget.availableTimeMinutes > 50 ? "40 segundos" : "30 segundos";
+}
+
 function buildCatalogMobilityExercise(
   lookup: ExerciseLookup,
   strategy: WorkoutStrategy,
@@ -2005,7 +2015,7 @@ function buildCatalogMobilityExercise(
     {
       name: lookup.source.name,
       sets: "1",
-      reps: strategy.timeBudget.availableTimeMinutes > 50 ? "40 segundos" : "30 segundos",
+      reps: pickMobilityPrescription(strategy),
       rest: "15s",
       type: "mobility",
       method: "mobilidade",

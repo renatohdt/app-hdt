@@ -14,6 +14,8 @@ import { trackEvent } from "@/lib/analytics-client";
 import { announceSetCompleted, type CombinedRestHint } from "@/lib/rest-timer-store";
 import { type AppWorkoutData, type TrainingExerciseRow } from "@/lib/app-workout";
 import { WeightChartModal } from "@/components/weight-chart-modal";
+import { PrepSetRow } from "@/components/prep-set-row";
+import { parsePrepPrescription } from "@/lib/prep-prescription";
 import { CoachTipInline } from "@/components/coach-tips";
 import type { CoachTip } from "@/lib/coach-tips";
 import { fetchWithAuth } from "@/lib/authenticated-fetch";
@@ -397,6 +399,10 @@ export function ExpandableExerciseCard({
       : null;
   const plannedRepsLabel = exercise.plannedRepsLabel?.trim() || "-";
   const isIsometric = exercise.blockType === "isometria";
+  // Mobilidade: lê se a série é por tempo ("40 segundos") ou por repetição ("10-15 repetições").
+  // Aquecimento continua com o layout normal (Kg/Feitas).
+  const prepPrescription = isMobilityExercise ? parsePrepPrescription(exercise.plannedRepsLabel) : null;
+  const isTimedPrescription = isIsometric || prepPrescription?.kind === "time";
 
   // Informa o componente pai sempre que a conclusão deste exercício muda
   // (inclusive na carga inicial, lida do sessionStorage). Sem chamadas de rede.
@@ -470,7 +476,8 @@ export function ExpandableExerciseCard({
     // aparece na barra do treino (junto com o cronômetro).
     setFeedback(null);
 
-    if (nextCompleted) {
+    // Mobilidade não tem descanso: não oferece o cronômetro de descanso.
+    if (nextCompleted && !isMobilityExercise) {
       // Avisa a barra do treino para oferecer o cronômetro com o tempo deste exercício.
       announceSetCompleted(draftState.preferredRestSeconds ?? exercise.plannedRestSeconds ?? 60, combinedRestHint);
       trackEvent("cta_click", data.user.id, {
@@ -807,7 +814,7 @@ export function ExpandableExerciseCard({
             >
               <span>Séries: {exercise.sets}</span>
               <span className={isMobilityExercise ? "ml-2.5 min-[380px]:ml-3" : "mx-2.5 min-[380px]:mx-3"}>
-                {isIsometric ? "Tempo" : "Repetições"}: {exercise.reps}
+                {isTimedPrescription ? "Tempo" : "Repetições"}: {exercise.reps}
               </span>
               {!isMobilityExercise && !combinedRestLabel ? <span>Descanso: {exercise.rest}</span> : null}
             </p>
@@ -1054,6 +1061,26 @@ export function ExpandableExerciseCard({
                 <p className="text-[10px] font-semibold uppercase tracking-[0.16em] text-white/42">Execução</p>
               </div>
 
+              {prepPrescription ? (
+                // Mobilidade: sem Kg e sem Feitas — só a série, o tempo (cronômetro do app) ou as reps, e o check.
+                <div className="space-y-2">
+                  {setEntries.map((entry, setIndex) => (
+                    <PrepSetRow
+                      key={`${exercise.id}-prep-${setIndex}`}
+                      setIndex={setIndex}
+                      prescription={prepPrescription}
+                      completed={entry.completed}
+                      dataTour={expanded && setIndex === 0 ? "exercise-set-row" : undefined}
+                      onToggle={() => handleToggleSetCompletion(setIndex)}
+                      onBeforeStart={onBeforeSetActivity}
+                      onTimerFinished={() => {
+                        if (!setEntries[setIndex]?.completed) applyToggleSetCompletion(setIndex);
+                      }}
+                    />
+                  ))}
+                </div>
+              ) : (
+              <>
               <div className="grid grid-cols-[1.75rem_2.25rem_.25rem_minmax(0,1fr)_minmax(0,1fr)_2.5rem] items-center gap-x-1 min-[380px]:gap-x-1.5 gap-y-2 px-0.5 text-[10px] font-semibold uppercase tracking-[0.12em] text-white/34">
                 <span className="text-center">Série</span>
                 <span className="text-center">{isIsometric ? "Seg." : "Reps"}</span>
@@ -1130,6 +1157,8 @@ export function ExpandableExerciseCard({
                   </div>
                 ))}
               </div>
+              </>
+              )}
             </section>
 
             {feedback ? (

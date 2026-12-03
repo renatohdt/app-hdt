@@ -499,13 +499,21 @@ export function TrainingScreen({ data, reloadWorkout, applyWorkoutUpdate }: {
     showDislikePopup ||
     showLocationPicker ||
     showLocationUpsell;
+  // Dicas de exercício (vídeo, séries, carga...) só fazem sentido num exercício "de verdade":
+  // mobilidade e aquecimento não têm carga nem "feitas", então lá o tour não aparece.
+  const openExerciseIsPrep = useMemo(() => {
+    if (!openExerciseId) return false;
+    const row = exerciseRows.find((item) => item.id === openExerciseId);
+    return Boolean(row && (row.isMobility || row.blockType === "warmup"));
+  }, [exerciseRows, openExerciseId]);
   useEffect(() => {
     if (tourBlocked || confirmCompletion) return;
+    if (openExerciseIsPrep) return;
     const group = openExerciseId ? "exercise" : "screen";
     // Pequena espera: o card do exercício abre com animação.
     const timer = window.setTimeout(() => requestTour(group), openExerciseId ? 450 : 600);
     return () => window.clearTimeout(timer);
-  }, [tourBlocked, confirmCompletion, openExerciseId, requestTour, beginnerTour.isActive]);
+  }, [tourBlocked, confirmCompletion, openExerciseId, openExerciseIsPrep, requestTour, beginnerTour.isActive]);
   useEffect(() => {
     if (!confirmCompletion || tourBlocked) return;
     const timer = window.setTimeout(() => requestTour("finish"), 350);
