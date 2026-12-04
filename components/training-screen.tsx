@@ -758,6 +758,10 @@ export function TrainingScreen({ data, reloadWorkout, applyWorkoutUpdate }: {
     setPendingStartAction(null);
     exploringRef.current = false;
     trackEvent("cta_click", data.user.id, { source: "workout_start_confirmed", workout_key: activeWorkoutKey });
+    // A pessoa disse "sim, vou começar": inicia o tempo do treino AGORA.
+    // Antes só iniciava ao marcar uma série — o "Iniciar" do cronômetro da mobilidade
+    // não marca série, então o treino ficava parado.
+    startOrTouchWorkout(true);
     proceed?.();
     showCoachTipOnStart();
   }

@@ -1006,6 +1006,8 @@ function ModalViewWorkout({ workout, workoutId, userId, expiresIn, completing, c
             setPendingStartAction(null);
             exploringRef.current = false;
             trackEvent("cta_click", userId, { source: "extra_workout_start_confirmed" });
+            // Inicia o tempo do treino já na confirmação (o cronômetro da mobilidade não marca série).
+            startOrTouch(true);
             proceed();
           }}
           onExplore={() => {
