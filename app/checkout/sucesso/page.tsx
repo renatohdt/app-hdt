@@ -6,13 +6,29 @@ import Link from "next/link";
 import { useSearchParams } from "next/navigation";
 import { Suspense, useEffect, useRef } from "react";
 import { trackEvent } from "@/lib/analytics-client";
-import { trackEvent as trackGA4 } from "@/lib/analytics";
+import { trackEvent as trackGA4, trackGoogleAdsPurchase } from "@/lib/analytics";
+import { supabase } from "@/lib/supabase";
 import { BrandFooter } from "@/components/brand-footer";
 import { trackOpenAiPurchase } from "@/lib/openai-pixel";
 
 // Dispara eventos de conversão uma única vez após o pagamento.
 // Serve tanto para assinatura (plan mensal/anual) quanto para compra de programa.
-function fireConversionEvents(plan: string | null, isProgram: boolean) {
+// Google Ads: pega o e-mail do usuário logado (para as conversões otimizadas) e envia a compra.
+// Se não conseguir o e-mail, envia mesmo assim.
+async function sendGoogleAdsPurchase(value: number, transactionId: string) {
+  let email: string | null = null;
+  try {
+    if (supabase) {
+      const { data } = await supabase.auth.getSession();
+      email = data.session?.user?.email ?? null;
+    }
+  } catch {
+    // Sem sessão: segue sem e-mail.
+  }
+  trackGoogleAdsPurchase({ value, currency: "BRL", transactionId, email });
+}
+
+function fireConversionEvents(plan: string | null, isProgram: boolean, sessionId: string | null) {
   if (isProgram) {
     // Compra de programa (pagamento único). Registra internamente para o
     // dashboard de analytics; o valor monetário exato pode ser adicionado
@@ -24,12 +40,14 @@ function fireConversionEvents(plan: string | null, isProgram: boolean) {
   }
 
   const isAnnual = plan === "annual";
-  const value = isAnnual ? 118.9 : 14.9;
+  const value = isAnnual ? 118.8 : 14.9;
+  // ID único da compra: o session_id do Stripe. Assim a mesma venda não conta duas vezes.
+  const transactionId = sessionId ?? `sub_${Date.now()}`;
   const planLabel = isAnnual ? "annual" : "monthly";
 
   // GA4 — evento padrão de e-commerce "purchase"
   trackGA4("purchase", {
-    transaction_id: `sub_${Date.now()}`,
+    transaction_id: transactionId,
     value,
     currency: "BRL",
     item_id: `premium_${planLabel}`,
@@ -37,6 +55,9 @@ function fireConversionEvents(plan: string | null, isProgram: boolean) {
     item_category: "subscription",
     quantity: 1,
   });
+
+  // Google Ads — conversão direta "Compra Premium (site) - tag Ads"
+  void sendGoogleAdsPurchase(value, transactionId);
 
   // Evento interno do app (para o dashboard de analytics do admin)
   trackEvent("purchase", null, { plan: planLabel, value });
@@ -99,7 +120,7 @@ function SuccessContent() {
       return;
     }
 
-    fireConversionEvents(plan, isProgram);
+    fireConversionEvents(plan, isProgram, sessionId);
   }, [plan, isProgram, sessionId]);
 
   return (
