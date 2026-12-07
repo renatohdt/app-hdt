@@ -115,6 +115,16 @@ let bannerSuppressed = false;
 // da página, mas o estado acima zera. Na 1ª vez que esta página pede para
 // esconder, escondemos no nativo mesmo sem "saber" de banner nenhum.
 let orphanChecked = false;
+// O Google às vezes não tem anúncio para entregar ("no-fill"). No Android o
+// plugin então DESTRÓI o banner sozinho, sem avisar o JS. Marcamos aqui para,
+// na próxima vez, pedir um banner NOVO (em vez de "reexibir" um que não existe
+// mais — o que deixava o usuário sem banner até reabrir o app).
+let bannerNeedsReload = false;
+
+function isNeverShownError(error: unknown): boolean {
+  const message = error instanceof Error ? error.message : String((error as { message?: unknown })?.message ?? "");
+  return message.toLowerCase().includes("never shown");
+}
 
 function setBannerHeightVar(height: number) {
   document.documentElement.style.setProperty("--admob-banner-h", `${Math.max(0, Math.round(height))}px`);
@@ -139,9 +149,26 @@ async function showAdMobBannerNow(margin: number, adsConsent: boolean): Promise<
   if (!sizeListenerAttached) {
     sizeListenerAttached = true;
     await AdMob.addListener(BannerAdPluginEvents.SizeChanged, (info) => setBannerHeightVar(info.height));
+    await AdMob.addListener(BannerAdPluginEvents.FailedToLoad, (info) => {
+      bannerNeedsReload = true;
+      setBannerHeightVar(0);
+      capturePostHog("admob_banner_failed_to_load", { code: (info as { code?: unknown })?.code ?? null });
+    });
   }
 
   const roundedMargin = Math.max(0, Math.round(margin));
+
+  // O banner anterior falhou (e já foi destruído pelo plugin): limpa e pede outro.
+  if (bannerNeedsReload) {
+    bannerNeedsReload = false;
+    try {
+      await AdMob.removeBanner();
+    } catch {
+      // já não existia: tudo certo
+    }
+    bannerState = "none";
+    bannerMargin = -1;
+  }
 
   if (bannerState === "hidden" && roundedMargin === bannerMargin) {
     await AdMob.resumeBanner();
@@ -180,10 +207,17 @@ export async function hideAdMobBanner(): Promise<void> {
   if (bannerState !== "shown") return;
   bannerState = "hidden";
   setBannerHeightVar(0);
+  // Banner já destruído pelo plugin (no-fill): não há o que esconder no nativo.
+  if (bannerNeedsReload) return;
   try {
     const { AdMob } = await loadPlugin();
     await AdMob.hideBanner();
   } catch (error) {
+    if (isNeverShownError(error)) {
+      // O plugin já tinha descartado o banner: na próxima vez, pede um novo.
+      bannerNeedsReload = true;
+      return;
+    }
     clientLogError("ADMOB HIDE BANNER ERROR", error);
   }
 }
@@ -206,6 +240,7 @@ export async function removeAdMobBannerForLogout(): Promise<void> {
   }
   bannerState = "none";
   bannerMargin = -1;
+  bannerNeedsReload = false;
   setBannerHeightVar(0);
 }
 

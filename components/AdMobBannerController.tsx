@@ -80,9 +80,9 @@ export function AdMobBannerController({ barRef }: { barRef: RefObject<HTMLElemen
     // o menu do app já inclui essa borda, então descontamos.
     const margin = bar.getBoundingClientRect().height - readSafeAreaBottom();
     showAdMobBanner(margin, preferences.ads)
-      // Com o banner no ar, já deixa um vídeo com recompensa pronto (free).
-      .then(() => preloadRewardedAd(preferences.ads))
-      .catch((error) => clientLogError("ADMOB SHOW BANNER ERROR", error));
+      .catch((error) => clientLogError("ADMOB SHOW BANNER ERROR", error))
+      // Deixa um vídeo com recompensa pronto (free) — mesmo se o banner falhar.
+      .finally(() => void preloadRewardedAd(preferences.ads));
   }, [available, barRef, isFreePlan, overlayOpen, pathname, preferences.ads, ready]);
 
   // Saiu das telas com menu (ex.: login, checkout): esconde o banner.

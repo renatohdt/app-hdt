@@ -69,6 +69,17 @@ function sanitizeInternal(value: unknown, key: string, seen: WeakSet<object>): u
     return value.map((item) => sanitizeInternal(item, key, seen));
   }
 
+  if (value instanceof Error) {
+    // A mensagem de um erro não aparece em Object.entries; copiamos à mão
+    // para o motivo real chegar aos logs (antes saía só code/data undefined).
+    const errorLike = value as Error & { code?: unknown; data?: unknown };
+    return sanitizeInternal(
+      { name: errorLike.name, message: errorLike.message, code: errorLike.code, data: errorLike.data },
+      key,
+      seen
+    );
+  }
+
   if (typeof value === "object") {
     if (shouldRedactWholeObject(key)) {
       return key.includes("answer") ? REDACTED_ANSWERS : REDACTED_AUTH_RESPONSE;

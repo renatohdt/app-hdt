@@ -5,6 +5,7 @@ import { useEffect, useRef, useState } from "react";
 import { AdFrame } from "@/components/AdFrame";
 import { useConsentPreferences } from "@/components/consent-provider";
 import { ADSENSE_CLIENT, ADSENSE_SCRIPT_EVENT, pushAdSlot } from "@/lib/ads";
+import { isAdMobAvailable } from "@/lib/admob";
 import { clientLogError, clientLogInfo, clientLogWarn } from "@/lib/client-logger";
 
 declare global {
@@ -56,7 +57,8 @@ export default function GoogleAd({
   }, [canUseAds, pathname, scriptLoaded]);
 
   useEffect(() => {
-    if (canUseAds) {
+    // No app com AdMob o AdSense fica desligado de propósito: não é aviso.
+    if (canUseAds || isAdMobAvailable()) {
       return;
     }
 
