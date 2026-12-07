@@ -21,6 +21,9 @@ end
 target 'App' do
   capacitor_pods
   # Add your Pods here
+  # Firebase Analytics SEM coleta do identificador de publicidade (IDFA):
+  # assim o app não precisa do aviso de rastreamento (ATT) da Apple.
+  pod 'CapacitorFirebaseAnalytics/AnalyticsWithoutAdIdSupport', :path => '../../node_modules/@capacitor-firebase/analytics'
 end
 
 post_install do |installer|

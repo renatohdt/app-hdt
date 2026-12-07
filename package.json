@@ -20,7 +20,8 @@
   },
   "dependencies": {
     "@capacitor-community/admob": "^8.2.0",
-    "@capacitor-firebase/messaging": "^8.3.0",
+    "@capacitor-firebase/analytics": "^8.7.0",
+    "@capacitor-firebase/messaging": "^8.7.0",
     "@capacitor/android": "^8.5.3",
     "@capacitor/cli": "^8.5.3",
     "@capacitor/core": "^8.5.3",

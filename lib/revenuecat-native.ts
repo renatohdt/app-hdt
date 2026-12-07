@@ -6,6 +6,7 @@
 // Capacitor é seguro em SSR (só retorna um proxy; não acessa window ao importar).
 import { Purchases } from "@revenuecat/purchases-capacitor";
 import { getNativePlatformNow } from "@/lib/is-native-app";
+import { getFirebaseAppInstanceId } from "@/lib/firebase-analytics-native";
 
 // Wrapper do RevenueCat para os apps iOS e Android. Só é chamado DENTRO do app nativo.
 // Usa import dinâmico: o pacote só carrega quando as funções são chamadas
@@ -65,9 +66,34 @@ export async function configureRevenueCat(appUserId: string): Promise<boolean> {
     } else {
       await withTimeout(P.logIn({ appUserID: appUserId }), 8000, "timeout_login");
     }
+    // Liga este aparelho ao Firebase para o RevenueCat mandar as compras ao
+    // Google Analytics/Google Ads. Só no iOS (no Android as compras já chegam
+    // ao Google Ads pela vinculação do Google Play). Não espera nem bloqueia a
+    // tela: roda em segundo plano e ignora qualquer erro.
+    if (getNativePlatformNow() === "ios") {
+      void linkFirebaseToRevenueCat();
+    }
     return true;
   } catch {
     return false;
+  }
+}
+
+// Envia o app instance id do Firebase ao RevenueCat (atributo
+// $firebaseAppInstanceId), exigido pela integração RevenueCat → Firebase.
+// Falha em silêncio: versões antigas do app não têm o plugin do Firebase Analytics.
+async function linkFirebaseToRevenueCat(): Promise<void> {
+  try {
+    const firebaseAppInstanceID = await getFirebaseAppInstanceId();
+    if (!firebaseAppInstanceID) return;
+    const P = getPurchases();
+    await withTimeout(
+      P.setFirebaseAppInstanceID({ firebaseAppInstanceID }),
+      5000,
+      "timeout_firebase_id"
+    );
+  } catch {
+    // Sem problema: a compra continua funcionando; só não é enviada ao Analytics.
   }
 }
 
