@@ -41,6 +41,7 @@ import { useIsNativeApp } from "@/lib/is-native-app";
 import { PremiumHomeBanner } from "@/components/premium-home-banner";
 import { MissingOutPopup } from "@/components/missing-out-popup";
 import { BeginnerTourOverlay, useBeginnerTour } from "@/components/beginner-tour";
+import { FestiveWelcome, useFestiveWelcome } from "@/components/festive-welcome";
 import { getDaysUsing, getFirstSeenAt, markMissingOutShown, shouldShowMissingOut } from "@/lib/missing-out-schedule";
 
 const HOME_LOGO_URL = "https://horadotreino.com.br/wp-content/uploads/2026/03/logo-branco.png";
@@ -107,11 +108,16 @@ export function DashboardHomeScreen({
   // Textos: lib/beginner-tour.ts (grupo "home"). Nunca por cima de outro pop-up.
   const homeTour = useBeginnerTour(data.user.id, (data.totalWorkoutsAllTime ?? 0) === 0);
   const requestHomeTour = homeTour.request;
+
+  // ── Boas-vindas festivas (Natal, Ano Novo…) — lib/festive.ts ─────────────
+  // Uma vez por dia; espera outros pop-ups e o tour fecharem.
+  const festiveWelcome = useFestiveWelcome(data.user.id, anotherPopupOpen || homeTour.isActive);
+
   useEffect(() => {
-    if (anotherPopupOpen || showMissingOut) return;
+    if (anotherPopupOpen || showMissingOut || festiveWelcome.open) return;
     const timer = window.setTimeout(() => requestHomeTour("home"), 700);
     return () => window.clearTimeout(timer);
-  }, [anotherPopupOpen, showMissingOut, requestHomeTour]);
+  }, [anotherPopupOpen, showMissingOut, festiveWelcome.open, requestHomeTour]);
 
   useEffect(() => {
     if (!isFreePlan || anotherPopupOpen || missingOutCheckedRef.current) return;
@@ -453,7 +459,11 @@ export function DashboardHomeScreen({
       {/* ── Pop-up "o que você está perdendo" (free) ─────────────────── */}
       <BeginnerTourOverlay tour={homeTour} context={{ firstName }} />
 
-      {showMissingOut && !anotherPopupOpen && !homeTour.isActive ? (
+      {festiveWelcome.open && festiveWelcome.festivity ? (
+        <FestiveWelcome festivity={festiveWelcome.festivity} firstName={firstName} onClose={festiveWelcome.close} />
+      ) : null}
+
+      {showMissingOut && !anotherPopupOpen && !homeTour.isActive && !festiveWelcome.open ? (
         <MissingOutPopup
           firstName={firstName}
           totalWorkouts={data.totalWorkoutsAllTime}

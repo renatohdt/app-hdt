@@ -10,6 +10,8 @@
 
 export const AVATAR_EXPRESSIONS = [
   "acenando",
+  "ano-novo-brinde",
+  "ano-novo-brinde-2",
   "apontando-eu",
   "bora",
   "bora-2",
@@ -20,6 +22,8 @@ export const AVATAR_EXPRESSIONS = [
   "impressionado",
   "joinha",
   "joinha-piscada",
+  "natal",
+  "natal-comemorando",
   "neutro",
   "pensativo",
   "premium",

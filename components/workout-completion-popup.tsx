@@ -11,6 +11,7 @@ import { LevelReviewCard, type LevelReviewHint } from "@/components/level-review
 import type { WorkoutMilestone } from "@/lib/workout-milestones";
 import { requestPushOptIn } from "@/lib/push-optin";
 import { avatarSrc, type AvatarExpression } from "@/lib/avatar";
+import { getActiveFestivity, type Festivity } from "@/lib/festive";
 
 // Rosto do Renato no fim do treino: sorteado entre as expressões de comemoração.
 const CELEBRATION_FACES: AvatarExpression[] = ["joinha", "joinha-piscada", "bora", "bora-2"];
@@ -57,13 +58,13 @@ function randomBetween(min: number, max: number) {
   return min + Math.random() * (max - min);
 }
 
-function generateParticles(count: number): Particle[] {
+function generateParticles(count: number, colors: string[] = PARTICLE_COLORS): Particle[] {
   return Array.from({ length: count }, (_, i) => {
     const angle = (i / count) * 2 * Math.PI + randomBetween(-0.4, 0.4);
     const dist = randomBetween(80, 160);
     return {
       id: i,
-      color: PARTICLE_COLORS[Math.floor(Math.random() * PARTICLE_COLORS.length)] ?? "#22c55e",
+      color: colors[Math.floor(Math.random() * colors.length)] ?? "#22c55e",
       left: 50 + randomBetween(-6, 6),
       top: 45 + randomBetween(-6, 6),
       tx: Math.cos(angle) * dist,
@@ -101,15 +102,23 @@ export function WorkoutCompletionPopup({
   // Um pedido por vez: o convite de rever nível substitui Premium, lembrete e anúncio.
   const showPremiumNudge = Boolean(premiumNudgeWorkouts) && !levelReviewHint;
   const showMilestone = Boolean(milestone) && !premiumNudgeWorkouts && !levelReviewHint;
+  // Datas festivas (Natal, Ano Novo…): rosto, título, frases e cores do tema. Ver lib/festive.ts.
+  const [festivity] = useState<Festivity | null>(() => getActiveFestivity());
   const [phrase] = useState<string>(() => {
-    const index = Math.floor(Math.random() * FUNNY_PHRASES.length);
-    return FUNNY_PHRASES[index] ?? FUNNY_PHRASES[0]!;
+    const phrases = festivity?.completion.phrases ?? FUNNY_PHRASES;
+    return phrases[Math.floor(Math.random() * phrases.length)] ?? FUNNY_PHRASES[0]!;
   });
 
-  const [particles] = useState<Particle[]>(() => generateParticles(30));
+  const [particles] = useState<Particle[]>(() => generateParticles(30, festivity?.colors));
   const [face] = useState<AvatarExpression>(
-    () => CELEBRATION_FACES[Math.floor(Math.random() * CELEBRATION_FACES.length)] ?? "joinha"
+    () =>
+      festivity?.completion.face ??
+      CELEBRATION_FACES[Math.floor(Math.random() * CELEBRATION_FACES.length)] ??
+      "joinha"
   );
+  const title = festivity?.completion.title ?? "Parabéns!";
+  // Títulos maiores ("Feliz Ano Novo!") precisam de fonte menor para caber no arco.
+  const titleFontSize = title.length > 12 ? 34 : 43;
 
   // Fechar no X: depois da comemoração, talvez apareça o convite de notificações
   // (lib/push-optin.ts decide se é a hora). Ir para o Premium pelo cartão não dispara.
@@ -216,19 +225,19 @@ export function WorkoutCompletionPopup({
           />
 
           {/* "Parabéns!" com curvatura via SVG */}
-          <svg viewBox="0 0 300 72" className="w-full" aria-label="Parabéns!">
+          <svg viewBox="0 0 300 72" className="w-full" aria-label={title}>
             <defs>
               <path id="wcp-arc-1" d="M 10,62 Q 150,6 290,62" />
             </defs>
             <text
               fontWeight="bold"
-              fontSize="43"
+              fontSize={titleFontSize}
               fill="white"
               fontFamily="inherit"
               letterSpacing="1"
             >
               <textPath href="#wcp-arc-1" startOffset="50%" textAnchor="middle">
-                Parabéns!
+                {title}
               </textPath>
             </text>
           </svg>
