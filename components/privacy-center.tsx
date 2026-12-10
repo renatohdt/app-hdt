@@ -32,6 +32,7 @@ export function PrivacyCenter() {
   const [savingConsents, setSavingConsents] = useState(false);
   const [exportingData, setExportingData] = useState(false);
   const [deletingAccount, setDeletingAccount] = useState(false);
+  const [confirmingDelete, setConfirmingDelete] = useState(false);
 
   useEffect(() => {
     setDraftPreferences(preferences);
@@ -386,9 +387,29 @@ export function PrivacyCenter() {
           <p className="text-sm text-white/58">
             Integrações externas de marketing e anúncios podem exigir tratamento operacional complementar fora do app.
           </p>
-          <Button variant="secondary" onClick={handleDeleteAccount} disabled={deletingAccount}>
-            {deletingAccount ? "Excluindo conta..." : "Excluir minha conta"}
-          </Button>
+          {!confirmingDelete ? (
+            <Button variant="secondary" onClick={() => setConfirmingDelete(true)} disabled={deletingAccount}>
+              Excluir minha conta
+            </Button>
+          ) : (
+            <div className="space-y-3 rounded-xl border border-red-400/30 bg-red-500/10 p-4">
+              <p className="text-sm font-semibold text-white">Tem certeza? Essa ação não pode ser desfeita.</p>
+              <p className="text-sm text-white/72">
+                Se você assina o Premium pelo site, a assinatura será cancelada automaticamente e não haverá novas cobranças.
+              </p>
+              <p className="text-sm text-white/72">
+                Se você assinou pela App Store (iPhone) ou Google Play (Android), cancele também na loja, nas configurações de assinaturas do seu celular. Excluir a conta não cancela a cobrança da loja.
+              </p>
+              <div className="flex flex-wrap gap-2">
+                <Button variant="secondary" onClick={handleDeleteAccount} disabled={deletingAccount}>
+                  {deletingAccount ? "Excluindo conta..." : "Sim, excluir minha conta"}
+                </Button>
+                <Button onClick={() => setConfirmingDelete(false)} disabled={deletingAccount}>
+                  Voltar
+                </Button>
+              </div>
+            </div>
+          )}
         </Card>
       </Container>
     </PageShell>
