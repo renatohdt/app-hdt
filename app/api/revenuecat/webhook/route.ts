@@ -6,6 +6,7 @@ import { notifyAccountEvent } from "@/lib/notify-user";
 import { pagamentoLojaFalhouText } from "@/lib/notification-copy";
 import { markCancellationConfirmed } from "@/lib/cancellation-feedback";
 import { queuePremiumCanceledEmail, queuePremiumWelcomeEmail } from "@/lib/strategic-emails";
+import { recordStoreSubscriptionEvent, type RevenueCatStoreEvent } from "@/lib/store-subscriptions";
 
 export const dynamic = "force-dynamic";
 
@@ -18,7 +19,7 @@ export const dynamic = "force-dynamic";
 // O `app_user_id` do evento é o ID do usuário no Supabase, porque o app chama
 // Purchases.logIn(<id do usuário>) antes de comprar.
 
-type RevenueCatEvent = {
+type RevenueCatEvent = RevenueCatStoreEvent & {
   id?: string;
   type?: string;
   app_user_id?: string;
@@ -90,6 +91,10 @@ export async function POST(request: NextRequest) {
         text: pagamentoLojaFalhouText(),
       });
     }
+
+    // Histórico da assinatura (início, plano, cancelamento, reembolso) para a
+    // página "Assinantes" do admin. Não muda quem é Premium e nunca lança erro.
+    if (event) await recordStoreSubscriptionEvent(appUserId, event);
 
     // Decide a nova data de expiração do premium da loja.
     let expiresAt: string | null;
