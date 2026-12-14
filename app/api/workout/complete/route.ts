@@ -665,6 +665,7 @@ function buildWorkoutCompletionSuccessResponse(input: {
       // Resultado do sistema de XP — usado pelo frontend para exibir popup de evolução de fase
       xp_result: input.xpResult
         ? {
+            xpGained:        input.xpResult.xpGained,
             prevXp:          input.xpResult.prevXp,
             newXp:           input.xpResult.newXp,
             prevPhase:       input.xpResult.prevPhase,
@@ -860,23 +861,31 @@ async function handleExtraWorkoutCompletion(input: {
     completedAt: input.completedAt
   });
 
+  // Aumentos de carga: conta antes e depois de salvar os pesos (mesma regra do treino normal).
+  const prevWeightIncreases = await countWeightIncreases(input.supabase as any, input.userId).catch(() => 0);
+  let newWeightIncreases = prevWeightIncreases;
+
   if (weightEntries.length) {
     try {
       await saveExerciseWeightLogs(input.supabase as any, weightEntries);
+      newWeightIncreases = await countWeightIncreases(input.supabase as any, input.userId);
     } catch {
       // peso é secundário, não quebra o fluxo
     }
   }
 
-  // XP conta normalmente para o treino extra
+  // XP conta normalmente para o treino extra — com a meta semanal real do usuário
+  // (antes era fixa em 3, o que podia dar ou tirar a semana perfeita errado).
+  const savedAnswers = await getUserAnswersByUserId(input.supabase, input.userId).catch(() => null);
+  const weeklyTarget = buildRuntimeQuizAnswers(savedAnswers).days ?? 3;
   const recentSessionDates = await getRecentSessionDates(input.supabase as any, input.userId, 60).catch(() => [] as string[]);
-  await applySessionXp(input.supabase as any, input.userId, {
+  const xpResult = await applySessionXp(input.supabase as any, input.userId, {
     completedAt: input.completedAt,
-    newWeightIncreases: 0,
+    newWeightIncreases: Math.max(0, newWeightIncreases - prevWeightIncreases),
     workoutDifficulty: input.workoutDifficulty,
     recentSessionDates,
-    weeklyTarget: 3
-  }).catch(() => {});
+    weeklyTarget
+  }).catch(() => null);
 
   logInfo("EXTRA_WORKOUT", "Completion saved", { user_id: input.userId, workout_id: input.workoutId });
 
@@ -888,7 +897,8 @@ async function handleExtraWorkoutCompletion(input: {
         workoutKey: logData.workoutKey,
         sessionNumber: logData.sessionNumber,
         completedAt: logData.completedAt
-      }
+      },
+      xp_result: xpResult
     }
   });
 }

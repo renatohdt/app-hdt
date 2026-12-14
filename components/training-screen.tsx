@@ -202,6 +202,8 @@ export function TrainingScreen({ data, reloadWorkout, applyWorkoutUpdate }: {
   const [cardsResetToken, setCardsResetToken] = useState(0);
   // Resumo exibido no popup de comemoração (ex.: "47 min · 18 séries · 6/6 exercícios").
   const [completionSummary, setCompletionSummary] = useState<string | null>(null);
+  // XP ganho neste treino — selo ao lado do rosto no popup de concluído.
+  const [completionXp, setCompletionXp] = useState<number | null>(null);
   // Plano free no 2º/5º treino concluído: o popup mostra o convite Premium.
   const [premiumNudgeWorkouts, setPremiumNudgeWorkouts] = useState<number | null>(null);
   const [workoutMilestone, setWorkoutMilestone] = useState<WorkoutMilestone | null>(null);
@@ -885,6 +887,7 @@ export function TrainingScreen({ data, reloadWorkout, applyWorkoutUpdate }: {
             ].join(" · ")
           : null
       );
+      setCompletionXp(result.data.xp_result?.xpGained ?? null);
       clearExerciseDrafts(data.user.id, finishedWorkoutKey);
       clearRegularActiveWorkout();
       setCardsResetToken((value) => value + 1);
@@ -1443,6 +1446,7 @@ export function TrainingScreen({ data, reloadWorkout, applyWorkoutUpdate }: {
           }}
           showAd={showAds}
           summary={completionSummary}
+          xpGained={completionXp}
           premiumNudgeWorkouts={premiumNudgeWorkouts}
           milestone={workoutMilestone}
           levelReviewHint={levelReviewHint}

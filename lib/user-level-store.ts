@@ -39,6 +39,8 @@ export type UserLevelRow = {
 };
 
 export type XpUpdateResult = {
+  /** XP somado nesta sessão (treino + bônus). Exibido no popup de fim de treino. */
+  xpGained: number;
   prevXp: number;
   newXp: number;
   prevPhase: UserPhase;
@@ -189,6 +191,7 @@ export async function applySessionXp(
   const newPhaseStartedAt = phasedUp ? now : phaseStartedAt;
 
   return {
+    xpGained,
     prevXp:            currentXp,
     newXp,
     prevPhase:         currentPhase,

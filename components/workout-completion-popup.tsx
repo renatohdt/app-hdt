@@ -83,9 +83,12 @@ export function WorkoutCompletionPopup({
   summary = null,
   premiumNudgeWorkouts = null,
   milestone = null,
-  levelReviewHint = null
+  levelReviewHint = null,
+  xpGained = null
 }: {
   onClose: () => void;
+  /** XP somado neste treino (sessão + bônus). Sem valor, o selo não aparece. */
+  xpGained?: number | null;
   showAd?: boolean;
   /** Plano free no 2º/5º treino: mostra o convite Premium no lugar do anúncio. */
   premiumNudgeWorkouts?: number | null;
@@ -167,6 +170,20 @@ export function WorkoutCompletionPopup({
             opacity: 1;
           }
         }
+        @keyframes wcp-xp-pop {
+          0% {
+            transform: rotate(-14deg) scale(0);
+            opacity: 0;
+          }
+          70% {
+            transform: rotate(-14deg) scale(1.15);
+            opacity: 1;
+          }
+          100% {
+            transform: rotate(-14deg) scale(1);
+            opacity: 1;
+          }
+        }
         @keyframes wcp-fade-up {
           0% {
             transform: translateY(10px);
@@ -217,12 +234,19 @@ export function WorkoutCompletionPopup({
               <line x1="6" y1="6" x2="18" y2="18" />
             </svg>
           </button>
-          {/* Renato comemorando, saindo pelo topo do card */}
-          <img
-            src={avatarSrc(face)}
-            alt="Renato comemorando"
-            className="mx-auto -mt-24 h-auto w-[150px]"
-          />
+          {/* Renato comemorando, saindo pelo topo do card — com o selo de XP ao lado */}
+          <div className="relative mx-auto -mt-24 w-[150px]">
+            <img src={avatarSrc(face)} alt="Renato comemorando" className="h-auto w-[150px]" />
+            {xpGained && xpGained > 0 ? (
+              <span
+                className="absolute -right-12 top-[45%] whitespace-nowrap rounded-full border-2 border-[#111] bg-primary px-3 py-1 text-lg font-bold tabular-nums text-black"
+                style={{ animation: "wcp-xp-pop 0.5s cubic-bezier(0.34, 1.56, 0.64, 1) 0.6s both" }}
+                aria-label={`Você ganhou ${xpGained} XP`}
+              >
+                +{xpGained} XP
+              </span>
+            ) : null}
+          </div>
 
           {/* "Parabéns!" com curvatura via SVG */}
           <svg viewBox="0 0 300 72" className="w-full" aria-label={title}>

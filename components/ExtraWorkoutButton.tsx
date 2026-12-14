@@ -129,7 +129,7 @@ export function ExtraWorkoutButton({ userId, defaultEquipment, defaultLocation, 
   const [countdown, setCountdown] = useState("");
   const [mounted, setMounted] = useState(false);
   // Comemoração com as frases engraçadas após concluir (com resumo opcional).
-  const [celebration, setCelebration] = useState<{ summary: string | null } | null>(null);
+  const [celebration, setCelebration] = useState<{ summary: string | null; xpGained: number | null } | null>(null);
   const [completeError, setCompleteError] = useState<string | null>(null);
   const [showAlreadyTrained, setShowAlreadyTrained] = useState(false);
   const countdownRef = useRef<ReturnType<typeof setInterval> | null>(null);
@@ -324,6 +324,9 @@ export function ExtraWorkoutButton({ userId, defaultEquipment, defaultLocation, 
         return false;
       }
 
+      // XP ganho (selo no popup). Se a leitura falhar, o popup aparece sem o selo.
+      const body = (await res.json().catch(() => null)) as { data?: { xp_result?: { xpGained?: number } | null } } | null;
+      const xpGained = body?.data?.xp_result?.xpGained ?? null;
       invalidateWorkoutCache();
       markTrainedToday(userId);
       const seconds = session ? getSessionDurationSeconds(session, "manual") : null;
@@ -344,7 +347,7 @@ export function ExtraWorkoutButton({ userId, defaultEquipment, defaultLocation, 
       setStatus((prev) =>
         prev ? { ...prev, hasExtraWorkout: false, workout: null, expiresAt: null, trainedToday: true } : prev
       );
-      setCelebration({ summary });
+      setCelebration({ summary, xpGained });
       return true;
     } catch {
       setCompleteError("Não conseguimos registrar agora. Verifique a internet e tente de novo.");
@@ -480,7 +483,7 @@ export function ExtraWorkoutButton({ userId, defaultEquipment, defaultLocation, 
       {/* Comemoração (frases engraçadas + avaliação na loja), igual ao treino do programa */}
       {mounted && celebration
         ? createPortal(
-            <WorkoutCompletionPopup summary={celebration.summary} onClose={() => setCelebration(null)} />,
+            <WorkoutCompletionPopup summary={celebration.summary} xpGained={celebration.xpGained} onClose={() => setCelebration(null)} />,
             document.body
           )
         : null}

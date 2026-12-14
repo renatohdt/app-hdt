@@ -42,6 +42,7 @@ type Sheet = "idle" | "auto" | null;
 
 type CompleteResponse = {
   success?: boolean;
+  data?: { xp_result?: { xpGained?: number } | null };
   already_completed_today?: boolean;
   message?: string;
   error?: string;
@@ -67,7 +68,7 @@ export function ActiveWorkoutWatcher() {
   const [saving, setSaving] = useState(false);
   const [errorText, setErrorText] = useState<string | null>(null);
   const [infoText, setInfoText] = useState<string | null>(null);
-  const [celebration, setCelebration] = useState<string | null>(null);
+  const [celebration, setCelebration] = useState<{ summary: string; xpGained: number | null } | null>(null);
 
   const isTrainingPage = pathname === "/treino";
 
@@ -233,7 +234,7 @@ export function ActiveWorkoutWatcher() {
       setSheet(null);
       setLiked(null);
       setIntensity(null);
-      setCelebration(summary);
+      setCelebration({ summary, xpGained: result.data?.xp_result?.xpGained ?? null });
     } catch {
       setErrorText("Não conseguimos registrar agora. Verifique a internet e tente de novo.");
     } finally {
@@ -242,7 +243,7 @@ export function ActiveWorkoutWatcher() {
   }
 
   if (celebration) {
-    return <WorkoutCompletionPopup summary={celebration} onClose={() => setCelebration(null)} />;
+    return <WorkoutCompletionPopup summary={celebration.summary} xpGained={celebration.xpGained} onClose={() => setCelebration(null)} />;
   }
 
   if (!session || !belongsToUser) {
