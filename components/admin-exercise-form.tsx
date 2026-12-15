@@ -542,13 +542,13 @@ function SelectField({
         required
         value={value}
         onChange={(event) => onChange(event.target.value)}
-        className="min-h-12 rounded-2xl border border-white/10 bg-black/20 px-4 text-white"
+        className="min-h-12 rounded-2xl border border-white/10 bg-white px-4 text-black"
       >
-        <option value="" disabled className="text-black">
+        <option value="" disabled className="bg-white text-black">
           Selecione
         </option>
         {options.map((option) => (
-          <option key={option.value} value={option.value} className="text-black">
+          <option key={option.value} value={option.value} className="bg-white text-black">
             {option.label}
           </option>
         ))}
