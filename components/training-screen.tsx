@@ -64,6 +64,8 @@ import { scheduleIdleWorkoutNotification } from "@/lib/workout-idle-notification
 import { normalizeExerciseName } from "@/lib/exercise-weight-store";
 import { getPlannedNext } from "@/lib/weekly-plan-app";
 import { pickWorkoutMilestone, type WorkoutMilestone } from "@/lib/workout-milestones";
+import { groupExerciseRows } from "@/lib/exercise-groups";
+import { ExtraWorkoutView, type ExtraWorkoutViewPayload } from "@/components/extra-workout-view";
 
 const TRAINING_STYLE_LABELS: Record<string, string> = {
   musculacao: "Musculação",
@@ -180,6 +182,8 @@ export function TrainingScreen({ data, reloadWorkout, applyWorkoutUpdate }: {
   // Mapa de nome normalizado → último peso registrado, carregado em batch ao abrir a tela
   const [lastWeightsMap, setLastWeightsMap] = useState<Record<string, number>>({});
   const [replacedExerciseNames, setReplacedExerciseNames] = useState<Set<string>>(new Set());
+  // Aba do Treino Extra aberta (substitui a lista do Treino A/B/C na tela).
+  const [extraView, setExtraView] = useState<ExtraWorkoutViewPayload | null>(null);
   const [totalWorkoutsAllTime, setTotalWorkoutsAllTime] = useState(data.totalWorkoutsAllTime);
   const [newAchievement, setNewAchievement] = useState<Achievement | null>(null);
   const [phaseUpPopup, setPhaseUpPopup] = useState<{ title: string; phrase: string } | null>(null);
@@ -264,24 +268,7 @@ export function TrainingScreen({ data, reloadWorkout, applyWorkoutUpdate }: {
   const workout = data.workouts[activeWorkoutKey] ?? data.workouts[data.workoutOrder[0] ?? ""];
   const exerciseRows = useMemo(() => buildTrainingExerciseRows(workout), [workout]);
   // Agrupa exercícios consecutivos do mesmo bloco combinado (bi-set, tri-set...) para exibi-los "juntos".
-  const exerciseGroups = useMemo(() => {
-    const groups: { exercise: (typeof exerciseRows)[number]; index: number }[][] = [];
-    exerciseRows.forEach((exercise, index) => {
-      const isCombinable =
-        Boolean(exercise.blockId) &&
-        !exercise.isMobility &&
-        exercise.blockType !== "normal" &&
-        exercise.blockType !== "warmup";
-      const last = groups[groups.length - 1];
-      const lastItem = last?.[last.length - 1];
-      if (isCombinable && lastItem && lastItem.exercise.blockId === exercise.blockId) {
-        last.push({ exercise, index });
-      } else {
-        groups.push([{ exercise, index }]);
-      }
-    });
-    return groups;
-  }, [exerciseRows]);
+  const exerciseGroups = useMemo(() => groupExerciseRows(exerciseRows), [exerciseRows]);
 
   // Totais da barra de progresso: anda a cada SÉRIE marcada.
   const progressStats = useMemo(() => {
@@ -464,7 +451,12 @@ export function TrainingScreen({ data, reloadWorkout, applyWorkoutUpdate }: {
   requestCompletionRef.current = requestCompletion;
   useEffect(() => {
     const onRequestFinish = () => requestCompletionRef.current();
-    const onAutoFinished = () => {
+    const onAutoFinished = (event: Event) => {
+      // Treino Extra fechado pelo vigia global: sai da aba do extra.
+      if ((event as CustomEvent<{ workoutType?: string }>).detail?.workoutType === "extra") {
+        setExtraView(null);
+        return;
+      }
       setCardsResetToken((value) => value + 1);
       void reloadWorkout();
     };
@@ -984,6 +976,7 @@ export function TrainingScreen({ data, reloadWorkout, applyWorkoutUpdate }: {
   }
 
   function handleWorkoutTabChange(workoutKey: string) {
+    setExtraView(null);
     userPickedTabRef.current = true;
     setActiveWorkoutKey(workoutKey);
     setOpenExerciseId(null);
@@ -1111,7 +1104,7 @@ export function TrainingScreen({ data, reloadWorkout, applyWorkoutUpdate }: {
         <div data-tour="workout-tabs" className="no-scrollbar flex gap-1.5 overflow-x-auto pb-1">
           {data.workoutOrder.map((workoutKey) => {
             const currentWorkout = data.workouts[workoutKey];
-            const active = workoutKey === activeWorkoutKey;
+            const active = !extraView && workoutKey === activeWorkoutKey;
 
             return (
               <button
@@ -1135,11 +1128,26 @@ export function TrainingScreen({ data, reloadWorkout, applyWorkoutUpdate }: {
               defaultEquipment={Array.isArray(data.answers.equipment) ? data.answers.equipment as import("@/lib/types").HomeEquipment[] : []}
               defaultLocation={(data.answers.location as string | undefined) ?? "home"}
               availableLocations={data.availableLocations}
+              active={Boolean(extraView)}
+              onOpenWorkout={(payload) => {
+                setOpenExerciseId(null);
+                setExtraView(payload);
+              }}
             />
           )}
         </div>
       </Card>
 
+      {extraView ? (
+        <ExtraWorkoutView
+          data={data}
+          payload={extraView}
+          onWorkoutChange={(updated) => setExtraView((prev) => (prev ? { ...prev, workout: updated } : prev))}
+          onExpired={() => setExtraView(null)}
+          onFinished={() => setExtraView(null)}
+        />
+      ) : (
+      <>
       <Card className="space-y-3 p-5 shadow-none sm:p-6">
         {/* Nome do treino e tempo estimado na mesma linha, alinhados ao centro. */}
         <div className="flex items-center justify-between gap-4">
@@ -1304,6 +1312,8 @@ export function TrainingScreen({ data, reloadWorkout, applyWorkoutUpdate }: {
         {/* Espaço extra para o último exercício não ficar escondido atrás da barra/botão. */}
         {!isCycleComplete ? <div className="h-16" aria-hidden /> : null}
       </div>
+      </>
+      )}
       {newAchievement ? (
         <AchievementPopup
           achievement={newAchievement}

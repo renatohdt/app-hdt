@@ -8,6 +8,7 @@ import { fetchWithAuth } from "@/lib/authenticated-fetch";
 import { parseJsonResponse } from "@/lib/api";
 import { supabase } from "@/lib/supabase";
 import { trackEvent } from "@/lib/analytics-client";
+import { EXTRA_TAB_VISIBILITY_EVENT, isExtraTabOpen } from "@/lib/extra-workout-events";
 import {
   AUTO_FINISHED_EVENT,
   OPEN_EXTRA_WORKOUT_EVENT,
@@ -71,6 +72,15 @@ export function ActiveWorkoutWatcher() {
   const [celebration, setCelebration] = useState<{ summary: string; xpGained: number | null } | null>(null);
 
   const isTrainingPage = pathname === "/treino";
+  // Aba do Treino Extra aberta: ela já mostra a barra de progresso, então a pílula some.
+  const [extraTabOpen, setExtraTabOpenState] = useState(false);
+  useEffect(() => {
+    setExtraTabOpenState(isExtraTabOpen());
+    const onVisibility = (event: Event) =>
+      setExtraTabOpenState(Boolean((event as CustomEvent<{ open?: boolean }>).detail?.open));
+    window.addEventListener(EXTRA_TAB_VISIBILITY_EVENT, onVisibility);
+    return () => window.removeEventListener(EXTRA_TAB_VISIBILITY_EVENT, onVisibility);
+  }, []);
 
   useEffect(() => {
     let cancelled = false;
@@ -126,10 +136,10 @@ export function ActiveWorkoutWatcher() {
   // Relógio da pílula (só roda quando ela aparece).
   const belongsToUser = Boolean(session && (!userId || session.userId === userId));
   // Treino do programa: a própria tela de treino mostra a barra. Treino Extra: a pílula
-  // aparece também em /treino (o extra abre numa tela própria, por cima).
+  // aparece em /treino só quando a aba do extra está fechada (ex.: vendo o Treino A).
   const isExtraSession = session?.workoutType === "extra";
   const showPill = Boolean(
-    session && belongsToUser && (!isTrainingPage || isExtraSession) && !sheet && !celebration
+    session && belongsToUser && (!isTrainingPage || (isExtraSession && !extraTabOpen)) && !sheet && !celebration
   );
   useEffect(() => {
     if (!showPill) return;

@@ -103,7 +103,7 @@ export async function POST(request: NextRequest) {
     // --- Buscar workout do usuário ---
     const { data: workoutRow, error: workoutError } = await supabase
       .from("workouts")
-      .select("id, exercises, created_at")
+      .select("id, exercises, created_at, type, location")
       .eq("id", workoutId)
       .eq("user_id", userId)
       .maybeSingle();
@@ -231,6 +231,12 @@ export async function POST(request: NextRequest) {
     ]);
     // Nível único: substituto segue a fase de evolução do app (sobe ou cai com o XP).
     const answers = applyPhaseLevel(buildRuntimeQuizAnswers(savedAnswers), levelRow?.current_phase);
+    // Treino Extra: o substituto segue o local escolhido no questionário do extra
+    // (ex.: programa em casa, extra no condomínio), não o local do programa.
+    const extraRow = workoutRow as { type?: string | null; location?: string | null };
+    if (extraRow.type === "extra" && extraRow.location) {
+      answers.location = extraRow.location as typeof answers.location;
+    }
 
     // --- Encontrar o ExerciseRecord original pelo nome ---
     const originalNameKey = originalExercise.name.trim().toLowerCase();
