@@ -143,6 +143,37 @@ export async function getLatestRecordedWeight(
   return data.weight_kg;
 }
 
+/**
+ * Primeiro registro da seção Corpo: o peso informado no questionário de cadastro.
+ * Só grava quando o usuário ainda NÃO tem nenhuma medição (assim nunca duplica nem
+ * mexe em quem já usa o Corpo). Dá ao gráfico de evolução um ponto de partida.
+ * Best-effort: qualquer falha é ignorada para não atrapalhar o cadastro.
+ */
+export async function ensureInitialWeightMeasurement(
+  supabase: SupabaseClient,
+  userId: string,
+  weight: unknown
+): Promise<void> {
+  try {
+    const kg = typeof weight === "number" ? weight : Number(weight);
+    if (!Number.isFinite(kg) || kg <= 0 || kg >= 500) return;
+
+    const { count, error } = await supabase
+      .from("body_measurements")
+      .select("id", { count: "exact", head: true })
+      .eq("user_id", userId);
+    if (error || (count ?? 0) > 0) return;
+
+    await supabase.from("body_measurements").insert({
+      user_id: userId,
+      weight_kg: Math.round(kg * 100) / 100,
+      notes: "Peso informado no cadastro"
+    });
+  } catch {
+    // silencioso — registro inicial é secundário
+  }
+}
+
 // ── Parsing / validação / derivação ─────────────────────────────────────────
 
 // Faixas de validação por campo (coerentes com os CHECKs da migration).

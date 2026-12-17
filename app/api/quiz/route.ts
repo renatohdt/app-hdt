@@ -18,6 +18,7 @@ import { buildWorkoutHash, generateWorkoutWithAI, isOpenAIQuotaError } from "@/l
 import { normalizeWorkoutPayload, syncWorkoutWithExerciseLibrary } from "@/lib/workout-payload";
 import { fetchLatestWorkoutRecord, type WorkoutRecordRow, saveWorkoutRecord } from "@/lib/workout-record-store";
 import { getWorkoutSessionStats } from "@/lib/workout-session-store";
+import { ensureInitialWeightMeasurement } from "@/lib/measurements-store";
 import {
   applyWorkoutPlanSessionConfig,
   buildWorkoutSessionProgress,
@@ -277,6 +278,9 @@ export async function POST(request: Request) {
       logError("AUTH", "User answers save failed", { user_id: savedUser.id });
       return jsonError(SAVE_PROFILE_ERROR_MESSAGE, 500);
     }
+
+    // Peso do cadastro vira o 1º registro da seção Corpo (só se ainda não houver nenhum).
+    await ensureInitialWeightMeasurement(supabase as any, savedUser.id, answers.weight);
 
     const currentWorkoutConfig = resolveWorkoutPlanSessionConfig({
       answers,
