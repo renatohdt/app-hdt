@@ -85,7 +85,8 @@ export function ExpandableExerciseCard({
   onCoachTipDismiss,
   combinedPartnerNames = null,
   nextCombinedExerciseId = null,
-  combinedRestHint = null
+  combinedRestHint = null,
+  allowReplacement = true
 }: {
   data: AppWorkoutData;
   workoutKey: string;
@@ -126,6 +127,8 @@ export function ExpandableExerciseCard({
   nextCombinedExerciseId?: string | null;
   // Mensagem do cronômetro ao marcar série neste exercício (só em bloco combinado).
   combinedRestHint?: CombinedRestHint | null;
+  // Modo programa/consultoria: o treino é do Renato, sem substituição.
+  allowReplacement?: boolean;
 }) {
   const storageKey = useMemo(
     () => exerciseDraftKey(data.user.id, workoutKey, exercise.id),
@@ -846,7 +849,7 @@ export function ExpandableExerciseCard({
         </div>
 
         {/* Ações rápidas — mobilidade/aquecimento não têm carga, mas podem ser substituídos */}
-        {(
+        {(!isPrepExercise || allowReplacement) && (
           <div
             className={clsx(
               "mt-3 flex items-center gap-2 border-t border-white/[0.06] pt-3 transition-opacity duration-300",
@@ -869,7 +872,7 @@ export function ExpandableExerciseCard({
               </button>
             ) : null}
 
-            {replacementLimitReached && !replacementFree ? (
+            {!allowReplacement ? null : replacementLimitReached && !replacementFree ? (
               <button
                 type="button"
                 onClick={(e) => {

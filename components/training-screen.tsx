@@ -1218,6 +1218,7 @@ export function TrainingScreen({ data, reloadWorkout, applyWorkoutUpdate }: {
                   isPremiumUser={isPremiumUser}
                   isReplaced={replacedExerciseNames.has(exercise.name)}
                   onExerciseReplaced={handleExerciseReplaced}
+                  allowReplacement={!isProgram}
                   initialWeightKg={lastWeightsMap[normalizeExerciseName(exercise.name)] ?? null}
                   onCompletionChange={handleExerciseCompletionChange}
                   onProgressChange={handleExerciseProgressChange}

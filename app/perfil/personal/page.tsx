@@ -4,6 +4,7 @@ import { ChevronLeft } from "lucide-react";
 import Link from "next/link";
 import { AppShell } from "@/components/app-shell";
 import { WhatsAppIcon } from "@/components/community-card";
+import { CoachingProfileCard } from "@/components/coaching-profile-card";
 import { trackEvent } from "@/lib/analytics-client";
 import { COMMUNITY_URL } from "@/lib/community";
 
@@ -57,6 +58,9 @@ export default function PersonalPage() {
             </p>
           </div>
         </div>
+
+        {/* Consultoria individual (vagas limitadas) */}
+        <CoachingProfileCard source="personal" />
 
         <div className="rounded-[22px] border border-white/10 bg-white/[0.03] p-4">
           <p className="text-sm font-bold text-white">Renato Santiago</p>

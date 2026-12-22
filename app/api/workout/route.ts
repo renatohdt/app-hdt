@@ -26,6 +26,7 @@ import {
   isInBasicMode
 } from "@/lib/cycle-renewal";
 import { getActiveProgramEntitlement, getProgramById } from "@/lib/program-store";
+import { getProgramWeekSessionStats } from "@/lib/program-session-store";
 import { clampProgramWeek, getProgramTotalWeeks, getProgramWeeks, mapProgramWeekToWorkoutPlan } from "@/lib/program-workout-mapper";
 import { resolveExerciseVideoUrl } from "@/lib/exercise-video";
 // lib/workout-ai (OpenAI, ~4 mil linhas) é carregado só dentro do POST
@@ -429,16 +430,42 @@ async function buildProgramWorkoutResponse(
 
   const workout = mapProgramWeekToWorkoutPlan(program, week, videoByExerciseId);
 
-  const sessionProgress = buildWorkoutSessionProgress({
-    totalSessions: workout.sections.length,
-    completedSessions: 0,
-    lastCompletedAt: null,
-    lastCompletedWorkoutKey: null,
-    lastCompletedSessionNumber: null,
+  // Guarda a semana escolhida: a conclusão do treino (POST /complete) registra
+  // a sessão nessa mesma semana.
+  if (week !== entitlement.current_week) {
+    const { error: weekError } = await admin
+      .from("program_entitlements")
+      .update({ current_week: week })
+      .eq("id", entitlement.id);
+    if (weekError) {
+      logWarn("PROGRAM", "Falha ao salvar semana atual do programa", {
+        entitlement_id: entitlement.id,
+        error: weekError.message
+      });
+    }
+  }
+
+  // Progresso real da semana (sessões concluídas do programa).
+  const weekStats = await getProgramWeekSessionStats(admin, {
+    userId,
+    programId: program.id,
+    planCycleId: workout.planCycleId ?? `program:${program.id}:w${week}`
   });
 
-  // Mantém a gamificação visível (XP/fase); não altera o conteúdo do programa.
-  const userLevelSummary = await getUserLevelSummary(admin, userId, null).catch(() => null);
+  const sessionProgress = buildWorkoutSessionProgress({
+    totalSessions: workout.sections.length,
+    completedSessions: weekStats.completedSessions,
+    lastCompletedAt: weekStats.lastLog?.completedAt ?? null,
+    lastCompletedWorkoutKey: weekStats.lastLog?.workoutKey ?? null,
+    lastCompletedSessionNumber: weekStats.lastLog?.sessionNumber ?? null,
+  });
+
+  // Mantém a gamificação visível (XP/fase, conquistas); não altera o conteúdo do programa.
+  const [userLevelSummary, totalWorkoutsAllTime, totalWeightIncreasesAllTime] = await Promise.all([
+    getUserLevelSummary(admin, userId, null).catch(() => null),
+    getAllTimeWorkoutCount(admin, userId).catch(() => 0),
+    countWeightIncreases(admin, userId).catch(() => 0)
+  ]);
 
   const pf = (program.fixed_profile ?? {}) as Record<string, unknown>;
   const answers = {
@@ -461,8 +488,8 @@ async function buildProgramWorkoutResponse(
       hasWorkout: true,
       workoutId: entitlement.id,
       replacementCount: 0,
-      totalWorkoutsAllTime: 0,
-      totalWeightIncreasesAllTime: 0,
+      totalWorkoutsAllTime,
+      totalWeightIncreasesAllTime,
       totalGoalsCompleted: 0,
       referralAchievementUnlocked: false,
       activeGoal: null,

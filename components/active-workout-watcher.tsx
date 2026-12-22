@@ -22,6 +22,7 @@ import {
   getSessionDurationSeconds,
   isAutoFinishDue,
   isIdlePromptDue,
+  isSessionStale,
   markTrainedToday,
   readActiveWorkout,
   subscribeActiveWorkout,
@@ -109,6 +110,13 @@ export function ActiveWorkoutWatcher() {
       return;
     }
     if (userId && current.userId !== userId) return;
+    // Treino esquecido aberto há mais de 7 dias: descarta em silêncio. Registrar
+    // agora faria ele contar como treino de HOJE e bloquear o treino real do dia.
+    if (isSessionStale(current, t)) {
+      clearExerciseDrafts(current.userId, current.workoutKey);
+      clearActiveWorkout();
+      return;
+    }
     if (isAutoFinishDue(current, t)) {
       setSheet("auto");
     } else if (isIdlePromptDue(current, t)) {
@@ -215,6 +223,13 @@ export function ActiveWorkoutWatcher() {
         clearExerciseDrafts(current.userId, current.workoutKey);
         clearActiveWorkout();
         setInfoText("Você já tinha um treino registrado nesse dia, então esse não contou de novo.");
+        return;
+      }
+      // Servidor recusou um treino antigo demais (não dá para registrar na data certa).
+      if (response.status === 410) {
+        clearExerciseDrafts(current.userId, current.workoutKey);
+        clearActiveWorkout();
+        setInfoText("Esse treino tinha ficado aberto há muitos dias, então foi descartado e não contou.");
         return;
       }
       if (!response.ok || !result.success) {

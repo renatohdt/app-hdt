@@ -89,7 +89,10 @@ export function mapProgramWeekToWorkoutPlan(
   const weekLabel = week.label ?? `Semana ${weekNumber}`;
 
   const sections: WorkoutSection[] = sessions.map((session) => {
-    const exercises: WorkoutExercise[] = (session.exercises ?? []).map((ex) => ({
+    // Linha sem nome (ex.: exercício em branco salvo no admin) não vira card vazio.
+    const exercises: WorkoutExercise[] = (session.exercises ?? [])
+      .filter((ex) => typeof ex.name === "string" && ex.name.trim() !== "")
+      .map((ex) => ({
       name: ex.name ?? "",
       sets: ex.sets !== undefined && ex.sets !== null ? String(ex.sets) : "",
       reps: ex.reps !== undefined && ex.reps !== null ? String(ex.reps) : "",

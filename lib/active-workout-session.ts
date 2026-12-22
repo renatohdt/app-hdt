@@ -135,6 +135,14 @@ export function subscribeActiveWorkout(callback: () => void) {
   };
 }
 
+// Treino aberto há mais de 7 dias (mesmo limite do servidor): não dá mais para
+// registrar na data certa, então é descartado em vez de contar como treino de hoje.
+export const WORKOUT_STALE_MS = 7 * 24 * 60 * 60 * 1000;
+
+export function isSessionStale(session: ActiveWorkoutSession, now = Date.now()) {
+  return now - session.startedAt >= WORKOUT_STALE_MS;
+}
+
 export function isAutoFinishDue(session: ActiveWorkoutSession, now = Date.now()) {
   return now - session.lastActivityAt >= WORKOUT_AUTO_FINISH_MS;
 }

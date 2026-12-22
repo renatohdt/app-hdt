@@ -39,6 +39,10 @@ import {
   type WeightSetEntry
 } from "@/lib/exercise-weight-store";
 import { applySessionXp, type XpUpdateResult } from "@/lib/user-level-store";
+import { getActiveProgramEntitlement, getProgramById } from "@/lib/program-store";
+import { clampProgramWeek, mapProgramWeekToWorkoutPlan } from "@/lib/program-workout-mapper";
+import { createProgramSessionLog, getProgramWeekSessionStats } from "@/lib/program-session-store";
+import { createSupabaseAdminClient } from "@/lib/supabase-admin";
 import { getRecentSessionDates } from "@/lib/workout-session-store";
 import type { WorkoutDifficulty } from "@/lib/user-level";
 
@@ -108,6 +112,13 @@ export async function POST(request: NextRequest) {
       body.intensityLevel <= 5
         ? body.intensityLevel
         : null;
+    // Treino aberto há mais de 7 dias: não registra (senão contaria como treino de
+    // hoje e bloquearia o treino real do dia pela regra de 1 por dia).
+    if (isStaleTimingPayload(body.timing)) {
+      logWarn("WORKOUT", "Treino antigo demais recusado", { user_id: auth.user.id });
+      return jsonError("Esse treino ficou aberto há muitos dias e foi descartado.", 410);
+    }
+
     // Tempo real do treino. No fechamento automático (50 min sem atividade) o
     // treino é registrado no momento da ÚLTIMA atividade — inclusive o dia —,
     // e não na hora em que a pessoa reabriu o app.
@@ -124,6 +135,25 @@ export async function POST(request: NextRequest) {
         intensityLevel,
         workoutDifficulty,
         completedAt: completionReference ?? new Date().toISOString(),
+        timing
+      });
+    }
+
+    // Modo programa (consultoria / programa comprado): a sessão é registrada no
+    // PROGRAMA, não no treino da IA. Mesmo critério do GET /api/workout para
+    // decidir qual treino a pessoa está vendo.
+    const programEntitlement = await getActiveProgramEntitlement(supabase, auth.user.id);
+    if (programEntitlement) {
+      return handleProgramWorkoutCompletion({
+        supabase,
+        userId: auth.user.id,
+        entitlement: programEntitlement,
+        selectedWorkoutKey,
+        exerciseWeightsPayload,
+        liked,
+        intensityLevel,
+        workoutDifficulty,
+        completionReference,
         timing
       });
     }
@@ -927,6 +957,14 @@ function toSmallInt(value: unknown): number | null {
   return typeof value === "number" && Number.isInteger(value) && value >= 0 && value <= 999 ? value : null;
 }
 
+/** Início do treino mais antigo que o limite de registro retroativo (7 dias). */
+function isStaleTimingPayload(raw: unknown): boolean {
+  if (!raw || typeof raw !== "object") return false;
+  const startedAt = (raw as Record<string, unknown>).startedAt;
+  const startedMs = typeof startedAt === "string" ? Date.parse(startedAt) : Number.NaN;
+  return Number.isFinite(startedMs) && startedMs < Date.now() - TIMING_MAX_BACKDATE_MS;
+}
+
 function parseTimingPayload(raw: unknown): SessionTimingInput | null {
   if (!raw || typeof raw !== "object") return null;
   const t = raw as Record<string, unknown>;
@@ -1005,4 +1043,196 @@ async function saveSessionTiming(
   } catch {
     // tempo é secundário, não quebra o fluxo
   }
+}
+
+// ── Conclusão de treino no MODO PROGRAMA ──────────────────────────────────
+// Usado por quem tem programa ativo (consultoria ou programa comprado). Grava a
+// sessão com program_id; cargas, feedback, tempo, XP e contagem total seguem
+// os mesmos caminhos do treino da IA. Não mexe em nada do ciclo da IA.
+async function handleProgramWorkoutCompletion(input: {
+  supabase: NonNullable<ReturnType<typeof import("@/lib/supabase-user").createSupabaseUserClient>>;
+  userId: string;
+  entitlement: { id: string; program_id: string; current_week: number };
+  selectedWorkoutKey: string | null;
+  exerciseWeightsPayload: ExerciseWeightPayload[];
+  liked: boolean | null;
+  intensityLevel: number | null;
+  workoutDifficulty: WorkoutDifficulty | null;
+  completionReference: string | null;
+  timing: SessionTimingInput | null;
+}) {
+  const { supabase, userId } = input;
+
+  // O programa pode não estar "publicado" (consultoria é individual): lê com o cliente admin.
+  const admin = createSupabaseAdminClient();
+  if (!admin) return jsonError(COMPLETE_WORKOUT_ERROR_MESSAGE, 500);
+
+  const program = await getProgramById(admin, input.entitlement.program_id);
+  if (!program) {
+    logError("WORKOUT", "Programa do entitlement não encontrado na conclusão", {
+      user_id: userId,
+      program_id: input.entitlement.program_id
+    });
+    return jsonError(LOAD_CURRENT_WORKOUT_ERROR_MESSAGE, 404);
+  }
+
+  // Semana que a pessoa está vendo (o GET guarda a semana escolhida em current_week).
+  const week = clampProgramWeek(program, input.entitlement.current_week);
+  const plan = mapProgramWeekToWorkoutPlan(program, week, new Map());
+  const planCycleId = plan.planCycleId ?? `program:${program.id}:w${week}`;
+  const totalSessions = Math.max(plan.sections.length, 1);
+
+  const validWorkoutKeys = plan.sections
+    .map((section) => normalizeWorkoutKey(section.title))
+    .filter((value): value is string => Boolean(value));
+  const workoutKey = input.selectedWorkoutKey ?? validWorkoutKeys[0] ?? null;
+  if (input.selectedWorkoutKey && !validWorkoutKeys.includes(input.selectedWorkoutKey)) {
+    return jsonError(INVALID_WORKOUT_MESSAGE, 400);
+  }
+
+  const [weekStats, todayCompletion, prevTotalWorkouts] = await Promise.all([
+    getProgramWeekSessionStats(supabase, { userId, programId: program.id, planCycleId }),
+    getUserWorkoutSessionForLocalDay(supabase, { userId, referenceDate: input.completionReference }),
+    getAllTimeWorkoutCount(supabase, userId)
+  ]);
+
+  // 1 treino por dia, igual ao treino da IA.
+  if (todayCompletion.log) {
+    return buildAlreadyCompletedTodayResponse({
+      totalSessions,
+      sessionStats: weekStats,
+      completion: todayCompletion.log,
+      workoutKeys: validWorkoutKeys
+    });
+  }
+
+  if (weekStats.completedSessions >= totalSessions) {
+    return jsonError(PLAN_ALREADY_COMPLETED_MESSAGE, 409);
+  }
+
+  const completedAt = input.completionReference ?? new Date().toISOString();
+  let sessionNumber = weekStats.completedSessions + 1;
+  let completionResult = await createProgramSessionLog(supabase, {
+    userId,
+    programId: program.id,
+    planCycleId,
+    workoutKey,
+    sessionNumber,
+    completedAt,
+    completedDaySp: todayCompletion.dayKey
+  });
+
+  // Conflito: outra aba/dispositivo concluiu ao mesmo tempo. Recalcula uma vez.
+  if (completionResult.error && isSupabaseUniqueViolation(completionResult.error)) {
+    const [refreshedStats, refreshedToday] = await Promise.all([
+      getProgramWeekSessionStats(supabase, { userId, programId: program.id, planCycleId }),
+      getUserWorkoutSessionForLocalDay(supabase, { userId, referenceDate: input.completionReference })
+    ]);
+    if (isAlreadyCompletedTodayConflict(completionResult.error) || refreshedToday.log) {
+      return buildAlreadyCompletedTodayResponse({
+        totalSessions,
+        sessionStats: refreshedStats,
+        completion: refreshedToday.log ?? null,
+        workoutKeys: validWorkoutKeys
+      });
+    }
+    if (refreshedStats.completedSessions >= totalSessions) {
+      return jsonError(PLAN_ALREADY_COMPLETED_MESSAGE, 409);
+    }
+    sessionNumber = refreshedStats.completedSessions + 1;
+    completionResult = await createProgramSessionLog(supabase, {
+      userId,
+      programId: program.id,
+      planCycleId,
+      workoutKey,
+      sessionNumber,
+      completedAt,
+      completedDaySp: todayCompletion.dayKey
+    });
+  }
+
+  if (completionResult.error || !completionResult.data) {
+    logError("WORKOUT", "Program workout completion save failed", {
+      user_id: userId,
+      program_id: program.id,
+      plan_cycle_id_used: planCycleId,
+      workout_key: workoutKey,
+      supabase_error_code: getSupabaseErrorCode(completionResult.error),
+      supabase_error_message: getSupabaseErrorMessage(completionResult.error)
+    });
+    return jsonError(COMPLETE_MARK_ERROR_MESSAGE, 500);
+  }
+
+  const sessionLog = completionResult.data;
+
+  if (input.liked !== null && input.intensityLevel !== null) {
+    try {
+      await supabase.from("workout_session_feedbacks").insert({
+        user_id: userId,
+        session_log_id: sessionLog.id,
+        liked: input.liked,
+        intensity_level: input.intensityLevel
+      });
+    } catch {
+      // feedback é secundário, não quebra o fluxo
+    }
+  }
+
+  if (input.timing) {
+    await saveSessionTiming(supabase, sessionLog.id, input.timing);
+  }
+
+  const [newTotalWorkouts, prevWeightIncreases] = await Promise.all([
+    getAllTimeWorkoutCount(supabase, userId),
+    countWeightIncreases(supabase, userId)
+  ]);
+  queueMilestoneEmailIfReached(userId, prevTotalWorkouts, newTotalWorkouts);
+
+  const weightEntries = buildWeightLogEntries({
+    payload: input.exerciseWeightsPayload,
+    userId,
+    workoutKey,
+    sessionLogId: sessionLog.id,
+    completedAt
+  });
+  let newWeightIncreases = prevWeightIncreases;
+  if (weightEntries.length) {
+    await saveExerciseWeightLogs(supabase, weightEntries);
+    newWeightIncreases = await countWeightIncreases(supabase, userId);
+  }
+
+  const recentSessionDates = await getRecentSessionDates(supabase, userId, 60);
+  const xpResult = await applySessionXp(supabase, userId, {
+    completedAt,
+    newWeightIncreases: newWeightIncreases - prevWeightIncreases,
+    workoutDifficulty: input.workoutDifficulty,
+    recentSessionDates,
+    weeklyTarget: program.sessions_per_week || totalSessions
+  }).catch(() => null);
+
+  const updatedStats = await getProgramWeekSessionStats(supabase, { userId, programId: program.id, planCycleId });
+
+  logInfo("WORKOUT", "Program workout completion saved", {
+    user_id: userId,
+    program_id: program.id,
+    plan_cycle_id_used: planCycleId,
+    workout_key: workoutKey,
+    session_number_calculated: sessionNumber,
+    completed_sessions_after: updatedStats.completedSessions
+  });
+
+  return buildWorkoutCompletionSuccessResponse({
+    totalSessions,
+    sessionStats: updatedStats,
+    completion: sessionLog,
+    workoutKeys: validWorkoutKeys,
+    prevTotalWorkouts,
+    newTotalWorkouts,
+    prevWeightIncreases,
+    newWeightIncreases,
+    // "Ciclo da IA concluído" não se aplica ao programa (a tela mostra "Semana concluída").
+    programCompleted: false,
+    userPlan: null,
+    xpResult
+  });
 }
