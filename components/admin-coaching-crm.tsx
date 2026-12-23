@@ -1,7 +1,10 @@
 "use client";
 
 import clsx from "clsx";
+import Link from "next/link";
+import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useMemo, useState } from "react";
+import type { ProtocolSummary } from "@/app/api/admin/coaching/protocols/route";
 import type { AdminCoachingApplication } from "@/app/api/admin/coaching/route";
 import { fetchWithAuth } from "@/lib/authenticated-fetch";
 import { parseJsonResponse } from "@/lib/api";
@@ -338,6 +341,8 @@ function LeadDetail({
         </a>
       </div>
 
+      <LeadProtocols applicationId={lead.id} />
+
       <div className="mt-5 grid gap-6 lg:grid-cols-2">
         <dl className="space-y-3">
           {answerRows.map((row) => (
@@ -407,6 +412,105 @@ function LeadDetail({
           {message ? <p className="text-xs text-white/60">{message}</p> : null}
         </div>
       </div>
+    </div>
+  );
+}
+
+/** Treinos já montados para o lead e o botão para montar um novo. */
+function LeadProtocols({ applicationId }: { applicationId: string }) {
+  const router = useRouter();
+  const [data, setData] = useState<{ protocols: ProtocolSummary[]; sources: ProtocolSummary[] } | null>(null);
+  const [sourceId, setSourceId] = useState("");
+  const [creating, setCreating] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    let active = true;
+    (async () => {
+      try {
+        const response = await fetchWithAuth(`/api/admin/coaching/protocols?application_id=${applicationId}`);
+        const result = await parseJsonResponse<{ data?: typeof data; error?: string }>(response);
+        if (!response.ok || !result.data) throw new Error(result.error ?? "Não foi possível carregar os treinos.");
+        if (active) setData(result.data);
+      } catch (e) {
+        if (active) setError(e instanceof Error ? e.message : "Não foi possível carregar os treinos.");
+      }
+    })();
+    return () => {
+      active = false;
+    };
+  }, [applicationId]);
+
+  async function create() {
+    setCreating(true);
+    setError(null);
+    try {
+      const response = await fetchWithAuth("/api/admin/coaching/protocols", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ application_id: applicationId, source_id: sourceId || undefined })
+      });
+      const result = await parseJsonResponse<{ data?: { id: string }; error?: string }>(response);
+      if (!response.ok || !result.data) throw new Error(result.error ?? "Não foi possível criar o treino.");
+      router.push(`/admin/consultoria/protocolo/${result.data.id}`);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Não foi possível criar o treino.");
+      setCreating(false);
+    }
+  }
+
+  const templates = data?.sources.filter((s) => s.kind === "template") ?? [];
+  const students = data?.sources.filter((s) => s.kind === "coaching") ?? [];
+
+  return (
+    <div className="mt-5 space-y-3 rounded-2xl border border-white/10 bg-black/20 p-4">
+      <h4 className="text-sm font-semibold text-white">Treinos</h4>
+      {data?.protocols.map((p) => (
+        <Link
+          key={p.id}
+          href={`/admin/consultoria/protocolo/${p.id}`}
+          className="flex min-h-11 items-center justify-between gap-3 rounded-xl border border-white/10 bg-white/[0.03] px-3 py-2 text-sm text-white hover:border-primary/40"
+        >
+          <span className="min-w-0 truncate font-semibold">{p.title}</span>
+          <span className="shrink-0 text-xs text-white/55">
+            {p.workouts === 1 ? "1 treino" : `${p.workouts} treinos`} · salvo em {formatDate(p.updated_at)}
+          </span>
+        </Link>
+      ))}
+      <div className="flex flex-wrap gap-2">
+        {data?.sources.length ? (
+          <select
+            aria-label="Começar de"
+            value={sourceId}
+            onChange={(e) => setSourceId(e.target.value)}
+            className="min-h-11 min-w-[200px] flex-1 rounded-xl border border-white/15 bg-[#0b0b0b] px-3 text-sm text-white sm:max-w-sm"
+          >
+            <option value="">Começar do zero</option>
+            {templates.length ? (
+              <optgroup label="Modelos">
+                {templates.map((s) => (
+                  <option key={s.id} value={s.id}>
+                    {s.title}
+                  </option>
+                ))}
+              </optgroup>
+            ) : null}
+            {students.length ? (
+              <optgroup label="Copiar de um aluno">
+                {students.map((s) => (
+                  <option key={s.id} value={s.id}>
+                    {s.student ? `${s.student} · ${s.title}` : s.title}
+                  </option>
+                ))}
+              </optgroup>
+            ) : null}
+          </select>
+        ) : null}
+        <button type="button" disabled={creating || !data} onClick={create} className="min-h-11 rounded-xl bg-primary px-4 text-sm font-bold text-black disabled:opacity-40">
+          {creating ? "Criando..." : data?.protocols.length ? "Montar outro treino" : "Montar treino"}
+        </button>
+      </div>
+      {error ? <p className="text-xs text-red-300">{error}</p> : null}
     </div>
   );
 }

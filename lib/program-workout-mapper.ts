@@ -9,12 +9,17 @@ type ProgramExercise = {
   reps?: number | string;
   rest_sec?: number | string;
   block?: string;
+  /** Id do bloco combinado: separa dois bi-sets seguidos. */
+  group?: string | null;
+  muscles?: string[];
   notes?: string;
 };
 
 type ProgramSession = {
   key?: string;
   title?: string;
+  /** Nome dado pelo Renato, ex.: "Peito e bíceps". */
+  name?: string;
   tip?: string;
   exercises?: ProgramExercise[];
 };
@@ -98,6 +103,8 @@ export function mapProgramWeekToWorkoutPlan(
       reps: ex.reps !== undefined && ex.reps !== null ? String(ex.reps) : "",
       rest: formatRest(ex.rest_sec),
       blockType: toBlockType(ex.block),
+      blockId: ex.group || null,
+      muscleGroups: Array.isArray(ex.muscles) ? ex.muscles : undefined,
       notes: ex.notes || null,
       videoUrl: ex.exercise_id ? videoByExerciseId.get(ex.exercise_id) ?? null : null,
     }));
@@ -105,15 +112,16 @@ export function mapProgramWeekToWorkoutPlan(
     return {
       title: session.title ?? `Treino ${session.key ?? ""}`.trim(),
       subtitle: weekLabel,
-      focus: "",
+      focus: session.name?.trim() || "",
       // Dica do treinador (escrita no admin) — exibida no card da sessão.
       rationale: session.tip?.trim() || null,
-      mobility: [],
-      exercises,
+      // Mobilidade vai separada para aparecer sempre antes do aquecimento.
+      mobility: exercises.filter((ex) => ex.blockType === "mobility"),
+      exercises: exercises.filter((ex) => ex.blockType !== "mobility"),
     };
   });
 
-  const allExercises = sections.flatMap((s) => s.exercises);
+  const allExercises = sections.flatMap((s) => [...s.mobility, ...s.exercises]);
 
   return {
     title: program.title,

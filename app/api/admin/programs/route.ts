@@ -57,6 +57,7 @@ export async function GET(request: Request) {
         .from("programs")
         .select("*")
         .eq("id", id)
+        .eq("kind", "catalog")
         .maybeSingle();
 
       if (error) {
@@ -71,6 +72,8 @@ export async function GET(request: Request) {
     const { data, error } = await supabase
       .from("programs")
       .select("*")
+      // Só programas de venda: protocolos da consultoria ficam em /admin/consultoria.
+      .eq("kind", "catalog")
       .order("created_at", { ascending: false });
 
     if (error) {
@@ -120,6 +123,7 @@ async function saveProgram(request: Request, method: "POST" | "PATCH") {
         .from("programs")
         .update(formattedData)
         .eq("id", body.id as string)
+        .eq("kind", "catalog")
         .select();
       data = result.data;
       error = result.error;
