@@ -541,7 +541,11 @@ export function fromStoredSessions(
       return {
         uid: newUid("w"),
         key: workoutLetter(index),
-        name: typeof session.name === "string" ? session.name.slice(0, 60) : "",
+        // Programas antigos guardavam o nome no título: "Treino A - Pernas" vira "Pernas".
+        name: (typeof session.name === "string"
+          ? session.name
+          : String(session.title ?? "").replace(/^\s*treino(\s+[a-z])?\s*[-–—:·|]*\s*/i, "")
+        ).slice(0, 60),
         tip: typeof session.tip === "string" ? session.tip.slice(0, 500) : "",
         exercises: tidyExercises(withRest)
       };

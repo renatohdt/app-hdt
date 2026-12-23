@@ -1,15 +1,29 @@
 "use client";
 
+import clsx from "clsx";
 import { useEffect, useMemo, useState } from "react";
 import { Button, Card } from "@/components/ui";
+import { WorkoutBuilder } from "@/components/workout-builder";
 import { getRequestErrorMessage, parseJsonResponse } from "@/lib/api";
 import { fetchWithAuth } from "@/lib/authenticated-fetch";
+import type { ExerciseRecord } from "@/lib/types";
+import { LEAVE_MESSAGE, useUnsavedChanges } from "@/lib/use-unsaved-changes";
+import {
+  cloneWorkout,
+  emptyWorkout,
+  fromStoredSessions,
+  newUid,
+  storedSessionsProblem,
+  toStoredSessions,
+  type BuilderWorkout,
+  type CatalogExercise,
+  type StoredSession
+} from "@/lib/workout-builder";
+import { toCatalogExercise } from "@/lib/workout-catalog";
 
 // ── Tipos ────────────────────────────────────────────────────────────────────
 
 type ApiEnvelope<T> = { success: boolean; data?: T; error?: string };
-
-type ExerciseOption = { id: string; name: string };
 
 type ProgramRow = {
   id: string;
@@ -21,7 +35,7 @@ type ProgramRow = {
   duration_weeks: number;
   sessions_per_week: number;
   fixed_profile: Record<string, unknown> | null;
-  content: { weeks?: WeekDraft[] } | null;
+  content: { weeks?: StoredWeek[] } | null;
   cover_image_url: string | null;
   price_cents: number;
   compare_at_cents: number | null;
@@ -30,28 +44,11 @@ type ProgramRow = {
   status: "draft" | "published";
 };
 
-type ExerciseDraft = {
-  exercise_id: string;
-  name: string;
-  sets: number;
-  reps: string;
-  rest_sec: number;
-  block: string;
-  notes: string;
-};
+/** Semana como fica salva no banco. */
+type StoredWeek = { week?: number; label?: string; sessions?: StoredSession[] };
 
-type SessionDraft = {
-  key: string;
-  title: string;
-  tip?: string;
-  exercises: ExerciseDraft[];
-};
-
-type WeekDraft = {
-  week: number;
-  label: string;
-  sessions: SessionDraft[];
-};
+/** Semana aberta no editor. */
+type WeekDraft = { uid: string; label: string; workouts: BuilderWorkout[] };
 
 type FormState = {
   id: string | null;
@@ -81,16 +78,7 @@ type FormState = {
 
 // ── Constantes ───────────────────────────────────────────────────────────────
 
-const BLOCK_OPTIONS = [
-  "normal",
-  "superset",
-  "bi-set",
-  "tri-set",
-  "drop-set",
-  "circuit",
-  "mobility",
-  "warmup",
-];
+const MAX_WEEKS = 52;
 
 const GOAL_OPTIONS = [
   { value: "fat_loss", label: "Emagrecimento" },
@@ -125,12 +113,53 @@ function emptyForm(): FormState {
     pf_equipment: "nenhum",
     pf_location: "casa",
     pf_focus: "balanced",
-    weeks: [],
+    weeks: [newWeek("Semana 1", [emptyWorkout(0)])],
   };
 }
 
-function nextSessionKey(count: number): string {
-  return String.fromCharCode(65 + count); // 0 -> A, 1 -> B ...
+function newWeek(label: string, workouts: BuilderWorkout[]): WeekDraft {
+  return { uid: newUid("s"), label, workouts };
+}
+
+/** "Semana 3" acompanha a posição; nome escolhido pelo Renato (ex.: "Adaptação") fica como está. */
+function renumberWeeks(weeks: WeekDraft[]): WeekDraft[] {
+  return weeks.map((week, index) =>
+    /^semana \d+$/i.test(week.label.trim()) || !week.label.trim() ? { ...week, label: `Semana ${index + 1}` } : week
+  );
+}
+
+/** O que é enviado ao salvar. Também serve para saber se há algo não salvo. */
+function buildPayload(form: FormState) {
+  return {
+    slug: form.slug,
+    title: form.title,
+    description: form.description,
+    goal: form.goal,
+    level: form.level,
+    duration_weeks: form.duration_weeks,
+    sessions_per_week: form.sessions_per_week,
+    price_cents: reaisToCents(form.price_reais),
+    compare_at_cents: form.compare_at_reais.trim() ? reaisToCents(form.compare_at_reais) : null,
+    access_days: form.access_days,
+    stripe_price_id: form.stripe_price_id.trim() || null,
+    cover_image_url: form.cover_image_url.trim() || null,
+    status: form.status,
+    fixed_profile: {
+      goal: form.pf_goal,
+      days: form.pf_days,
+      time: form.pf_time,
+      equipment: form.pf_equipment.split(",").map((s) => s.trim()).filter(Boolean),
+      location: form.pf_location,
+      focusRegion: form.pf_focus,
+    },
+    content: {
+      weeks: renumberWeeks(form.weeks).map((week, index) => ({
+        week: index + 1,
+        label: week.label.trim(),
+        sessions: toStoredSessions(week.workouts),
+      })),
+    },
+  };
 }
 
 function reaisToCents(value: string): number {
@@ -149,12 +178,21 @@ function centsToReais(cents: number | null | undefined): string {
 
 export function AdminProgramsManager() {
   const [programs, setPrograms] = useState<ProgramRow[]>([]);
-  const [exercises, setExercises] = useState<ExerciseOption[]>([]);
+  const [catalog, setCatalog] = useState<CatalogExercise[]>([]);
   const [form, setForm] = useState<FormState | null>(null);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [status, setStatus] = useState<string | null>(null);
+  const [tab, setTab] = useState<"treinos" | "dados">("treinos");
+  const [activeWeekUid, setActiveWeekUid] = useState<string | null>(null);
+  const [savedSnapshot, setSavedSnapshot] = useState("");
+  // Semana excluída, para o botão Desfazer.
+  const [removedWeek, setRemovedWeek] = useState<{ week: WeekDraft; index: number } | null>(null);
+
+  const payload = useMemo(() => (form ? buildPayload(form) : null), [form]);
+  const dirty = Boolean(payload) && JSON.stringify(payload) !== savedSnapshot;
+  useUnsavedChanges(dirty);
 
   useEffect(() => {
     void loadAll();
@@ -173,12 +211,9 @@ export function AdminProgramsManager() {
       if (!programsJson.success) throw new Error(programsJson.error ?? "Falha ao carregar programas.");
       setPrograms(programsJson.data ?? []);
 
-      const exercisesJson = await parseJsonResponse<ApiEnvelope<ExerciseOption[]>>(exercisesRes);
-      if (exercisesJson.success) {
-        const list = (exercisesJson.data ?? []).map((e) => ({ id: e.id, name: e.name }));
-        list.sort((a, b) => a.name.localeCompare(b.name));
-        setExercises(list);
-      }
+      const exercisesJson = await parseJsonResponse<ApiEnvelope<ExerciseRecord[]>>(exercisesRes);
+      if (!exercisesJson.success) throw new Error(exercisesJson.error ?? "Falha ao carregar os exercícios.");
+      setCatalog((exercisesJson.data ?? []).map(toCatalogExercise));
     } catch (err) {
       setError(getRequestErrorMessage(err, "Não foi possível carregar os dados."));
     } finally {
@@ -186,17 +221,33 @@ export function AdminProgramsManager() {
     }
   }
 
-  function startNew() {
+  function openForm(next: FormState, nextTab: "treinos" | "dados") {
     setStatus(null);
     setError(null);
-    setForm(emptyForm());
+    setRemovedWeek(null);
+    setForm(next);
+    setSavedSnapshot(JSON.stringify(buildPayload(next)));
+    setActiveWeekUid(next.weeks[0]?.uid ?? null);
+    setTab(nextTab);
+  }
+
+  function startNew() {
+    openForm(emptyForm(), "dados");
+  }
+
+  function closeForm() {
+    if (dirty && !window.confirm(LEAVE_MESSAGE)) return;
+    setForm(null);
+    setStatus(null);
+    setError(null);
   }
 
   function startEdit(program: ProgramRow) {
-    setStatus(null);
-    setError(null);
     const pf = program.fixed_profile ?? {};
-    setForm({
+    const exercisesById = new Map(catalog.map((e) => [e.id, e]));
+    const stored = Array.isArray(program.content?.weeks) ? program.content.weeks : [];
+    const weeks = stored.map((w, i) => newWeek(w.label ?? `Semana ${i + 1}`, fromStoredSessions(w.sessions, exercisesById)));
+    openForm({
       id: program.id,
       slug: program.slug,
       title: program.title,
@@ -217,8 +268,8 @@ export function AdminProgramsManager() {
       pf_equipment: Array.isArray(pf["equipment"]) ? (pf["equipment"] as string[]).join(", ") : String(pf["equipment"] ?? ""),
       pf_location: String(pf["location"] ?? "casa"),
       pf_focus: String(pf["focusRegion"] ?? "balanced"),
-      weeks: Array.isArray(program.content?.weeks) ? (program.content!.weeks as WeekDraft[]) : [],
-    });
+      weeks: weeks.length ? weeks : [newWeek("Semana 1", [emptyWorkout(0)])],
+    }, "treinos");
   }
 
   function updateForm<K extends keyof FormState>(key: K, value: FormState[K]) {
@@ -227,135 +278,86 @@ export function AdminProgramsManager() {
 
   // ── Semanas ────────────────────────────────────────────────────────────────
 
-  function addWeek() {
-    setForm((prev) => {
-      if (!prev) return prev;
-      const week = prev.weeks.length + 1;
-      return { ...prev, weeks: [...prev.weeks, { week, label: `Semana ${week}`, sessions: [] }] };
-    });
+  const activeIndex = form ? Math.max(0, form.weeks.findIndex((w) => w.uid === activeWeekUid)) : 0;
+  const activeWeek = form?.weeks[activeIndex] ?? null;
+
+  function setWeeks(weeks: WeekDraft[], activeUid?: string) {
+    setRemovedWeek(null);
+    updateForm("weeks", renumberWeeks(weeks));
+    if (activeUid) setActiveWeekUid(activeUid);
   }
 
-  function copyLastWeek() {
-    setForm((prev) => {
-      if (!prev || prev.weeks.length === 0) return prev;
-      const last = prev.weeks[prev.weeks.length - 1];
-      const week = prev.weeks.length + 1;
-      const cloned: WeekDraft = {
-        week,
-        label: `Semana ${week}`,
-        sessions: last.sessions.map((s) => ({
-          key: s.key,
-          title: s.title,
-          tip: s.tip,
-          exercises: s.exercises.map((e) => ({ ...e })),
-        })),
-      };
-      return { ...prev, weeks: [...prev.weeks, cloned] };
-    });
+  function patchActiveWeek(patch: Partial<WeekDraft>) {
+    if (!activeWeek) return;
+    setRemovedWeek(null);
+    setForm((prev) =>
+      prev ? { ...prev, weeks: prev.weeks.map((w) => (w.uid === activeWeek.uid ? { ...w, ...patch } : w)) } : prev
+    );
   }
 
-  function removeWeek(weekIndex: number) {
-    setForm((prev) => {
-      if (!prev) return prev;
-      const weeks = prev.weeks.filter((_, i) => i !== weekIndex).map((w, i) => ({ ...w, week: i + 1 }));
-      return { ...prev, weeks };
-    });
+  function insertAfterActive(week: WeekDraft) {
+    if (!form) return;
+    setWeeks([...form.weeks.slice(0, activeIndex + 1), week, ...form.weeks.slice(activeIndex + 1)], week.uid);
   }
 
-  function mutateWeek(weekIndex: number, mutate: (week: WeekDraft) => WeekDraft) {
-    setForm((prev) => {
-      if (!prev) return prev;
-      const weeks = prev.weeks.map((w, i) => (i === weekIndex ? mutate(w) : w));
-      return { ...prev, weeks };
-    });
+  /** Cria as semanas que faltam até a duração do programa, copiando a semana aberta. */
+  function fillRemainingWeeks() {
+    if (!form || !activeWeek) return;
+    const total = Math.min(MAX_WEEKS, form.duration_weeks);
+    const added = Array.from({ length: Math.max(0, total - form.weeks.length) }, () =>
+      newWeek("", activeWeek.workouts.map(cloneWorkout))
+    );
+    setWeeks([...form.weeks, ...added]);
   }
 
-  function addSession(weekIndex: number) {
-    mutateWeek(weekIndex, (w) => ({
-      ...w,
-      sessions: [...w.sessions, { key: nextSessionKey(w.sessions.length), title: `Treino ${nextSessionKey(w.sessions.length)}`, exercises: [] }],
-    }));
+  function removeActiveWeek() {
+    if (!form || !activeWeek || form.weeks.length < 2) return;
+    const weeks = form.weeks.filter((w) => w.uid !== activeWeek.uid);
+    setWeeks(weeks, weeks[Math.min(activeIndex, weeks.length - 1)].uid);
+    setRemovedWeek({ week: activeWeek, index: activeIndex });
   }
 
-  function removeSession(weekIndex: number, sessionIndex: number) {
-    mutateWeek(weekIndex, (w) => ({ ...w, sessions: w.sessions.filter((_, i) => i !== sessionIndex) }));
-  }
-
-  function mutateSession(weekIndex: number, sessionIndex: number, mutate: (s: SessionDraft) => SessionDraft) {
-    mutateWeek(weekIndex, (w) => ({
-      ...w,
-      sessions: w.sessions.map((s, i) => (i === sessionIndex ? mutate(s) : s)),
-    }));
-  }
-
-  function addExercise(weekIndex: number, sessionIndex: number) {
-    mutateSession(weekIndex, sessionIndex, (s) => ({
-      ...s,
-      exercises: [
-        ...s.exercises,
-        { exercise_id: "", name: "", sets: 3, reps: "12", rest_sec: 60, block: "normal", notes: "" },
-      ],
-    }));
-  }
-
-  function removeExercise(weekIndex: number, sessionIndex: number, exIndex: number) {
-    mutateSession(weekIndex, sessionIndex, (s) => ({ ...s, exercises: s.exercises.filter((_, i) => i !== exIndex) }));
-  }
-
-  function updateExercise(weekIndex: number, sessionIndex: number, exIndex: number, patch: Partial<ExerciseDraft>) {
-    mutateSession(weekIndex, sessionIndex, (s) => ({
-      ...s,
-      exercises: s.exercises.map((e, i) => (i === exIndex ? { ...e, ...patch } : e)),
-    }));
+  function undoRemoveWeek() {
+    if (!form || !removedWeek) return;
+    const weeks = [...form.weeks];
+    weeks.splice(removedWeek.index, 0, removedWeek.week);
+    setWeeks(weeks, removedWeek.week.uid);
   }
 
   // ── Salvar ───────────────────────────────────────────────────────────────
 
   async function handleSave() {
-    if (!form) return;
-    setSaving(true);
+    if (!form || !payload) return;
     setError(null);
     setStatus(null);
 
-    try {
-      const payload = {
-        id: form.id ?? undefined,
-        slug: form.slug,
-        title: form.title,
-        description: form.description,
-        goal: form.goal,
-        level: form.level,
-        duration_weeks: form.duration_weeks,
-        sessions_per_week: form.sessions_per_week,
-        price_cents: reaisToCents(form.price_reais),
-        compare_at_cents: form.compare_at_reais.trim() ? reaisToCents(form.compare_at_reais) : null,
-        access_days: form.access_days,
-        stripe_price_id: form.stripe_price_id.trim() || null,
-        cover_image_url: form.cover_image_url.trim() || null,
-        status: form.status,
-        fixed_profile: {
-          goal: form.pf_goal,
-          days: form.pf_days,
-          time: form.pf_time,
-          equipment: form.pf_equipment.split(",").map((s) => s.trim()).filter(Boolean),
-          location: form.pf_location,
-          focusRegion: form.pf_focus,
-        },
-        content: { weeks: form.weeks },
-      };
+    for (const [index, week] of payload.content.weeks.entries()) {
+      const problem = storedSessionsProblem(week.sessions);
+      if (problem) {
+        setTab("treinos");
+        setActiveWeekUid(form.weeks[index].uid);
+        setError(`${week.label}, ${problem}`);
+        return;
+      }
+    }
 
+    setSaving(true);
+    try {
       const res = await fetchWithAuth("/api/admin/programs", {
         method: form.id ? "PATCH" : "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(payload),
+        body: JSON.stringify({ id: form.id ?? undefined, ...payload }),
       });
 
       const json = await parseJsonResponse<ApiEnvelope<ProgramRow>>(res);
-      if (!json.success) throw new Error(json.error ?? "Não foi possível salvar.");
+      if (!json.success || !json.data) throw new Error(json.error ?? "Não foi possível salvar.");
 
+      const saved = json.data;
+      setPrograms((prev) => (prev.some((p) => p.id === saved.id) ? prev.map((p) => (p.id === saved.id ? saved : p)) : [saved, ...prev]));
+      // Mantém a tela onde estava: só guarda o id novo e marca como salvo.
+      setForm((prev) => (prev ? { ...prev, id: saved.id } : prev));
+      setSavedSnapshot(JSON.stringify(payload));
       setStatus("Programa salvo com sucesso.");
-      await loadAll();
-      if (json.data) startEdit(json.data);
     } catch (err) {
       setError(getRequestErrorMessage(err, "Não foi possível salvar o programa."));
     } finally {
@@ -363,10 +365,7 @@ export function AdminProgramsManager() {
     }
   }
 
-  const totalSessions = useMemo(
-    () => (form ? form.weeks.reduce((acc, w) => acc + w.sessions.length, 0) : 0),
-    [form]
-  );
+  const missingWeeks = form ? Math.max(0, Math.min(MAX_WEEKS, form.duration_weeks) - form.weeks.length) : 0;
 
   // ── Render ───────────────────────────────────────────────────────────────
 
@@ -412,17 +411,42 @@ export function AdminProgramsManager() {
 
       {form && (
         <div className="space-y-6">
-          <div className="flex items-center justify-between">
-            <Button variant="ghost" onClick={() => setForm(null)}>
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <Button variant="ghost" onClick={closeForm}>
               ← Voltar para a lista
             </Button>
-            <div className="flex gap-2">
-              <Button variant="secondary" onClick={handleSave} disabled={saving}>
+            <div className="flex items-center gap-3">
+              <span className={clsx("text-xs", dirty ? "text-amber-300" : "text-white/55")}>
+                {dirty ? "Alterações não salvas" : form.id ? "Tudo salvo" : "Ainda não salvo"}
+              </span>
+              <Button onClick={handleSave} disabled={saving || (!dirty && Boolean(form.id))}>
                 {saving ? "Salvando..." : "Salvar"}
               </Button>
             </div>
           </div>
 
+          <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
+            <div role="group" aria-label="Parte do programa" className="flex gap-1 rounded-2xl border border-white/10 bg-black/20 p-1">
+              {([
+                ["treinos", "Treinos"],
+                ["dados", "Dados e venda"],
+              ] as const).map(([value, label]) => (
+                <button
+                  key={value}
+                  type="button"
+                  aria-pressed={tab === value}
+                  onClick={() => setTab(value)}
+                  className={clsx("min-h-11 rounded-xl px-5 text-sm font-semibold", tab === value ? "bg-primary/15 text-white" : "text-white/60 hover:text-white")}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+            <p className="text-base font-semibold text-white">{form.title.trim() || "Novo programa"}</p>
+          </div>
+
+          {tab === "dados" ? (
+          <>
           {/* Dados do programa */}
           <Card className="space-y-4 p-6">
             <h3 className="text-lg font-semibold text-white">Dados do programa</h3>
@@ -542,112 +566,88 @@ export function AdminProgramsManager() {
             </div>
           </Card>
 
-          {/* Construtor de semanas */}
-          <Card className="space-y-4 p-6">
-            <div className="flex flex-wrap items-center justify-between gap-3">
-              <div>
-                <h3 className="text-lg font-semibold text-white">Semanas e treinos</h3>
-                <p className="text-xs text-white/50">{form.weeks.length} semana(s) · {totalSessions} treino(s) no total</p>
-              </div>
-              <div className="flex gap-2">
-                <Button variant="secondary" onClick={addWeek}>+ Adicionar semana</Button>
-                <Button variant="secondary" onClick={copyLastWeek} disabled={form.weeks.length === 0}>
-                  Copiar semana anterior
-                </Button>
-              </div>
-            </div>
-
+          </>
+          ) : activeWeek ? (
             <div className="space-y-4">
-              {form.weeks.map((week, weekIndex) => (
-                <div key={weekIndex} className="rounded-2xl border border-white/10 bg-black/20 p-4">
-                  <div className="flex items-center justify-between gap-3">
-                    <input
-                      className={inputClass + " max-w-xs"}
-                      value={week.label}
-                      onChange={(e) => mutateWeek(weekIndex, (w) => ({ ...w, label: e.target.value }))}
-                    />
-                    <div className="flex gap-2">
-                      <Button variant="secondary" onClick={() => addSession(weekIndex)}>+ Treino</Button>
-                      <Button variant="ghost" onClick={() => removeWeek(weekIndex)} className="text-red-300">Remover semana</Button>
-                    </div>
-                  </div>
-
-                  <div className="mt-4 space-y-3">
-                    {week.sessions.map((session, sessionIndex) => (
-                      <div key={sessionIndex} className="rounded-xl border border-white/8 bg-black/20 p-3">
-                        <div className="flex items-center justify-between gap-2">
-                          <input
-                            className={inputClass + " max-w-sm"}
-                            value={session.title}
-                            onChange={(e) => mutateSession(weekIndex, sessionIndex, (s) => ({ ...s, title: e.target.value }))}
-                          />
-                          <div className="flex gap-2">
-                            <Button variant="secondary" onClick={() => addExercise(weekIndex, sessionIndex)}>+ Exercício</Button>
-                            <Button variant="ghost" onClick={() => removeSession(weekIndex, sessionIndex)} className="text-red-300">Remover</Button>
-                          </div>
-                        </div>
-
-                        <textarea
-                          className={inputClass + " mt-2"}
-                          rows={2}
-                          placeholder="Dica do treinador para este treino (opcional) — aparece para o aluno"
-                          value={session.tip ?? ""}
-                          onChange={(e) => mutateSession(weekIndex, sessionIndex, (s) => ({ ...s, tip: e.target.value }))}
-                        />
-
-                        <div className="mt-3 space-y-2">
-                          {session.exercises.map((ex, exIndex) => (
-                            <div key={exIndex} className="grid gap-2 rounded-lg border border-white/8 p-2 sm:grid-cols-[minmax(0,2fr)_repeat(4,minmax(0,1fr))_auto]">
-                              <select
-                                className={inputClass}
-                                value={ex.exercise_id}
-                                onChange={(e) => {
-                                  const picked = exercises.find((o) => o.id === e.target.value);
-                                  updateExercise(weekIndex, sessionIndex, exIndex, {
-                                    exercise_id: e.target.value,
-                                    name: picked?.name ?? "",
-                                  });
-                                }}
-                              >
-                                <option value="">Selecione o exercício</option>
-                                {exercises.map((o) => (
-                                  <option key={o.id} value={o.id}>{o.name}</option>
-                                ))}
-                              </select>
-                              <input type="number" className={inputClass} value={ex.sets} title="Séries" onChange={(e) => updateExercise(weekIndex, sessionIndex, exIndex, { sets: Number(e.target.value) })} />
-                              <input className={inputClass} value={ex.reps} title="Repetições" onChange={(e) => updateExercise(weekIndex, sessionIndex, exIndex, { reps: e.target.value })} />
-                              <input type="number" className={inputClass} value={ex.rest_sec} title="Descanso (s)" onChange={(e) => updateExercise(weekIndex, sessionIndex, exIndex, { rest_sec: Number(e.target.value) })} />
-                              <select className={inputClass} value={ex.block} title="Tipo de bloco" onChange={(e) => updateExercise(weekIndex, sessionIndex, exIndex, { block: e.target.value })}>
-                                {BLOCK_OPTIONS.map((b) => (
-                                  <option key={b} value={b}>{b}</option>
-                                ))}
-                              </select>
-                              <Button variant="ghost" onClick={() => removeExercise(weekIndex, sessionIndex, exIndex)} className="text-red-300">✕</Button>
-                            </div>
-                          ))}
-                          {session.exercises.length === 0 && (
-                            <p className="text-xs text-white/40">Nenhum exercício. Clique em "+ Exercício".</p>
-                          )}
-                        </div>
-                      </div>
-                    ))}
-                    {week.sessions.length === 0 && (
-                      <p className="text-xs text-white/40">Nenhum treino nesta semana. Clique em "+ Treino".</p>
+              <div className="flex gap-1.5 overflow-x-auto pb-1" role="group" aria-label="Semanas">
+                {form.weeks.map((week) => (
+                  <button
+                    key={week.uid}
+                    type="button"
+                    aria-pressed={week.uid === activeWeek.uid}
+                    onClick={() => setActiveWeekUid(week.uid)}
+                    className={clsx(
+                      "min-h-11 shrink-0 rounded-full border px-4 text-[13px]",
+                      week.uid === activeWeek.uid ? "border-primary bg-primary/15 font-semibold text-white" : "border-white/15 text-white/75 hover:text-white"
                     )}
-                  </div>
-                </div>
-              ))}
-              {form.weeks.length === 0 && (
-                <p className="text-sm text-white/55">Nenhuma semana ainda. Clique em "Adicionar semana" para começar.</p>
-              )}
-            </div>
-          </Card>
+                  >
+                    {week.label.trim() || "Sem nome"}
+                    {week.workouts.some((w) => w.exercises.length) ? "" : " (vazia)"}
+                  </button>
+                ))}
+                <button
+                  type="button"
+                  disabled={form.weeks.length >= MAX_WEEKS}
+                  onClick={() => {
+                    const week = newWeek("", [emptyWorkout(0)]);
+                    setWeeks([...form.weeks, week], week.uid);
+                  }}
+                  className="min-h-11 shrink-0 rounded-full border border-dashed border-white/25 px-4 text-[13px] text-white/75 hover:text-white disabled:opacity-40"
+                >
+                  + Semana vazia
+                </button>
+              </div>
 
-          <div className="flex justify-end">
-            <Button onClick={handleSave} disabled={saving}>
-              {saving ? "Salvando..." : "Salvar programa"}
-            </Button>
-          </div>
+              <div className="flex flex-wrap items-end gap-2">
+                <label className="w-full max-w-[240px] space-y-1 text-xs text-white/60">
+                  <span>Nome da semana</span>
+                  <input
+                    className="min-h-11 w-full rounded-xl border border-white/15 bg-black/40 px-3 text-sm text-white focus:border-primary/60 focus:outline-none"
+                    maxLength={60}
+                    value={activeWeek.label}
+                    onChange={(e) => patchActiveWeek({ label: e.target.value })}
+                  />
+                </label>
+                <button
+                  type="button"
+                  disabled={form.weeks.length >= MAX_WEEKS}
+                  onClick={() => insertAfterActive(newWeek("", activeWeek.workouts.map(cloneWorkout)))}
+                  className="min-h-11 rounded-xl border border-white/15 px-4 text-sm text-white hover:border-primary/50 disabled:opacity-40"
+                >
+                  Duplicar semana
+                </button>
+                {missingWeeks > 0 ? (
+                  <button type="button" onClick={fillRemainingWeeks} className="min-h-11 rounded-xl border border-primary/50 px-4 text-sm font-semibold text-primary hover:bg-primary/10">
+                    Repetir esta semana até a {Math.min(MAX_WEEKS, form.duration_weeks)}
+                  </button>
+                ) : null}
+                <button
+                  type="button"
+                  disabled={form.weeks.length < 2}
+                  onClick={removeActiveWeek}
+                  className="min-h-11 rounded-xl px-4 text-sm text-red-300 hover:bg-white/[0.05] disabled:opacity-40"
+                >
+                  Excluir semana
+                </button>
+              </div>
+
+              <p role="status" className="flex flex-wrap items-center gap-x-3 text-xs text-white/60">
+                {form.weeks.length} de {form.duration_weeks} semanas criadas. O aluno só vê as semanas que estão aqui.
+                {removedWeek ? (
+                  <button type="button" onClick={undoRemoveWeek} className="min-h-9 font-semibold text-primary">
+                    Desfazer exclusão de {removedWeek.week.label}
+                  </button>
+                ) : null}
+              </p>
+
+              <WorkoutBuilder
+                key={activeWeek.uid}
+                value={activeWeek.workouts}
+                onChange={(workouts) => patchActiveWeek({ workouts })}
+                catalog={catalog}
+              />
+            </div>
+          ) : null}
         </div>
       )}
     </div>

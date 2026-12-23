@@ -8,29 +8,20 @@ import type { ProtocolDetail } from "@/app/api/admin/coaching/protocols/route";
 import { WorkoutBuilder } from "@/components/workout-builder";
 import { parseJsonResponse } from "@/lib/api";
 import { fetchWithAuth } from "@/lib/authenticated-fetch";
-import {
-  getExerciseLocations,
-  getExerciseMuscleGroups,
-  getExerciseTrainingStyles,
-  normalizeStoredExerciseType
-} from "@/lib/exercise-library";
-import { parseProviderVideoRef, resolveExerciseVideoUrl } from "@/lib/exercise-video";
 import type { ExerciseRecord } from "@/lib/types";
-import { resolveVideoPoster } from "@/lib/video-embed";
+import { useUnsavedChanges } from "@/lib/use-unsaved-changes";
 import {
   emptyWorkout,
   fromStoredSessions,
   storedSessionsProblem,
-  toBuilderType,
   toStoredSessions,
   type BuilderWorkout,
   type CatalogExercise
 } from "@/lib/workout-builder";
+import { toCatalogExercise } from "@/lib/workout-catalog";
 
 // Página de montagem de um protocolo: carrega, mostra o editor e salva.
 // Nada aqui aparece para o aluno (a liberação vem na próxima etapa).
-
-const LEAVE_MESSAGE = "Você tem alterações que não foram salvas. Sair mesmo assim?";
 
 type ApiResult<T> = { success: boolean; data?: T; error?: string };
 
@@ -43,20 +34,6 @@ async function request<T>(url: string, init?: RequestInit): Promise<T> {
 
 function send(method: "POST" | "PATCH", body: Record<string, unknown>): RequestInit {
   return { method, headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) };
-}
-
-function toCatalog(exercise: ExerciseRecord): CatalogExercise {
-  const videoUrl = resolveExerciseVideoUrl(exercise);
-  return {
-    id: exercise.id,
-    name: exercise.name,
-    type: toBuilderType(normalizeStoredExerciseType(exercise.type ?? exercise.metadata?.type)),
-    muscles: getExerciseMuscleGroups(exercise),
-    locations: getExerciseLocations(exercise),
-    styles: getExerciseTrainingStyles(exercise),
-    thumbUrl: parseProviderVideoRef(videoUrl)?.thumbUrl ?? resolveVideoPoster(videoUrl),
-    videoUrl
-  };
 }
 
 export function AdminCoachingProtocol({ id }: { id: string }) {
@@ -79,7 +56,7 @@ export function AdminCoachingProtocol({ id }: { id: string }) {
         request<ProtocolDetail>(`/api/admin/coaching/protocols?id=${encodeURIComponent(id)}`),
         request<ExerciseRecord[]>("/api/admin/exercises")
       ]);
-      const nextCatalog = exercises.map(toCatalog);
+      const nextCatalog = exercises.map(toCatalogExercise);
       const stored = fromStoredSessions(detail.sessions, new Map(nextCatalog.map((e) => [e.id, e])));
       const nextWorkouts = stored.length ? stored : [emptyWorkout(0)];
       setCatalog(nextCatalog);
@@ -101,25 +78,7 @@ export function AdminCoachingProtocol({ id }: { id: string }) {
   const snapshot = useMemo(() => snapshotOf(title, startsOn, endsOn, workouts), [title, startsOn, endsOn, workouts]);
   const dirty = Boolean(protocol) && snapshot !== savedSnapshot;
 
-  // Avisa antes de perder a montagem: fechar a aba ou clicar em outro link.
-  useEffect(() => {
-    if (!dirty) return;
-    const onUnload = (event: BeforeUnloadEvent) => event.preventDefault();
-    const onClick = (event: MouseEvent) => {
-      const link = (event.target as HTMLElement | null)?.closest?.("a[href]");
-      if (!link || link.getAttribute("target") === "_blank" || event.ctrlKey || event.metaKey) return;
-      if (!window.confirm(LEAVE_MESSAGE)) {
-        event.preventDefault();
-        event.stopPropagation();
-      }
-    };
-    window.addEventListener("beforeunload", onUnload);
-    document.addEventListener("click", onClick, true);
-    return () => {
-      window.removeEventListener("beforeunload", onUnload);
-      document.removeEventListener("click", onClick, true);
-    };
-  }, [dirty]);
+  useUnsavedChanges(dirty);
 
   async function save(): Promise<boolean> {
     const sessions = toStoredSessions(workouts);

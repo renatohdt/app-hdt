@@ -7,7 +7,7 @@ export default function AdminProgramsPage() {
       <SectionTitle
         eyebrow="Administração"
         title="Programas"
-        description="Monte e publique programas de treino de compra única. Cada semana é salva por inteiro — use 'copiar semana' para progredir com rapidez."
+        description="Monte e publique programas de treino de compra única. Monte uma semana e repita ou duplique para progredir com rapidez."
       />
 
       <AdminProgramsManager />
