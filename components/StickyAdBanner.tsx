@@ -13,7 +13,7 @@ export function StickyAdBanner() {
 
   // Só exibe para usuários free com consentimento de anúncios.
   // Enquanto a assinatura carrega, não mostra nada (evita anúncio piscar para premium).
-  if (loading || subscription?.isPremium || !canUseAds) {
+  if (loading || subscription?.isPremium || subscription?.coaching || !canUseAds) {
     return null;
   }
 

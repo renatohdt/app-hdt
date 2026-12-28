@@ -6,6 +6,7 @@ import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import type { ProtocolSummary } from "@/app/api/admin/coaching/protocols/route";
 import type { AdminCoachingApplication } from "@/app/api/admin/coaching/route";
+import { AdminCoachingStudent } from "@/components/admin-coaching-student";
 import { fetchWithAuth } from "@/lib/authenticated-fetch";
 import { parseJsonResponse } from "@/lib/api";
 import {
@@ -341,7 +342,7 @@ function LeadDetail({
         </a>
       </div>
 
-      <LeadProtocols applicationId={lead.id} />
+      <LeadProtocols applicationId={lead.id} onBecameStudent={() => void onUpdate(lead.id, { status: "aluno" }).catch(() => undefined)} />
 
       <div className="mt-5 grid gap-6 lg:grid-cols-2">
         <dl className="space-y-3">
@@ -417,7 +418,7 @@ function LeadDetail({
 }
 
 /** Treinos já montados para o lead e o botão para montar um novo. */
-function LeadProtocols({ applicationId }: { applicationId: string }) {
+function LeadProtocols({ applicationId, onBecameStudent }: { applicationId: string; onBecameStudent: () => void }) {
   const router = useRouter();
   const [data, setData] = useState<{ protocols: ProtocolSummary[]; sources: ProtocolSummary[] } | null>(null);
   const [sourceId, setSourceId] = useState("");
@@ -463,7 +464,8 @@ function LeadProtocols({ applicationId }: { applicationId: string }) {
   const students = data?.sources.filter((s) => s.kind === "coaching") ?? [];
 
   return (
-    <div className="mt-5 space-y-3 rounded-2xl border border-white/10 bg-black/20 p-4">
+    <div className="mt-5 space-y-3">
+    <div className="space-y-3 rounded-2xl border border-white/10 bg-black/20 p-4">
       <h4 className="text-sm font-semibold text-white">Treinos</h4>
       {data?.protocols.map((p) => (
         <Link
@@ -511,6 +513,8 @@ function LeadProtocols({ applicationId }: { applicationId: string }) {
         </button>
       </div>
       {error ? <p className="text-xs text-red-300">{error}</p> : null}
+    </div>
+    {data ? <AdminCoachingStudent applicationId={applicationId} protocols={data.protocols} onBecameStudent={onBecameStudent} /> : null}
     </div>
   );
 }

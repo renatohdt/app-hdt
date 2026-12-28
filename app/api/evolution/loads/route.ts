@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { jsonError } from "@/lib/server-response";
 import { requireAuthenticatedUser } from "@/lib/server-auth";
 import { logError } from "@/lib/server-logger";
+import { hasActiveCoaching } from "@/lib/coaching-client-store";
 import { isPremium } from "@/lib/subscription";
 import { createSupabaseUserClient } from "@/lib/supabase-user";
 
@@ -40,14 +41,17 @@ export async function GET(request: NextRequest) {
     const userId = auth.user.id;
     const token = request.headers.get("authorization")?.replace("Bearer ", "") ?? null;
 
-    const [{ data, error }, premium] = await Promise.all([
+    const [{ data, error }, isPremiumUser, isCoachingStudent] = await Promise.all([
       supabase
         .from("exercise_weight_logs")
         .select("exercise_name, exercise_name_normalized, max_weight_kg, completed_at")
         .eq("user_id", userId)
         .order("completed_at", { ascending: true }),
-      isPremium(userId, token).catch(() => false)
+      isPremium(userId, token).catch(() => false),
+      hasActiveCoaching(userId).catch(() => false)
     ]);
+    // O gráfico de carga também é do aluno da consultoria.
+    const premium = isPremiumUser || isCoachingStudent;
     if (error) return jsonError("Não foi possível carregar a evolução.", 500);
 
     const groups = new Map<string, { name: string; points: Array<{ date: string; kg: number }> }>();

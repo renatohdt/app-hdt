@@ -255,6 +255,9 @@ export function normalizeWhatsapp(raw: unknown): string | null {
   return digits;
 }
 
+/** WhatsApp do Renato (DDD + número), usado nos botões do aluno. */
+export const RENATO_WHATSAPP = "11944923982";
+
 /** Link wa.me com mensagem pronta (o admin usa para chamar o lead). */
 export function buildWhatsappLink(whatsappDigits: string, message: string): string {
   return `https://wa.me/55${whatsappDigits}?text=${encodeURIComponent(message)}`;

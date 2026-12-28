@@ -41,7 +41,8 @@ import {
 import { applySessionXp, type XpUpdateResult } from "@/lib/user-level-store";
 import { getActiveProgramEntitlement, getProgramById } from "@/lib/program-store";
 import { clampProgramWeek, mapProgramWeekToWorkoutPlan } from "@/lib/program-workout-mapper";
-import { createProgramSessionLog, getProgramWeekSessionStats } from "@/lib/program-session-store";
+import { createProgramSessionLog, getProgramWeekSessionStats, rotateCompletedSessions } from "@/lib/program-session-store";
+import { getCoachingClient, isCoachingActive } from "@/lib/coaching-client-store";
 import { createSupabaseAdminClient } from "@/lib/supabase-admin";
 import { getRecentSessionDates } from "@/lib/workout-session-store";
 import type { WorkoutDifficulty } from "@/lib/user-level";
@@ -142,12 +143,23 @@ export async function POST(request: NextRequest) {
     // Modo programa (consultoria / programa comprado): a sessão é registrada no
     // PROGRAMA, não no treino da IA. Mesmo critério do GET /api/workout para
     // decidir qual treino a pessoa está vendo.
-    const programEntitlement = await getActiveProgramEntitlement(supabase, auth.user.id);
-    if (programEntitlement) {
+    const [programEntitlement, coachingClient] = await Promise.all([
+      getActiveProgramEntitlement(supabase, auth.user.id),
+      getCoachingClient(auth.user.id)
+    ]);
+    // Consultoria: igual ao GET, a não ser que o aluno Premium esteja no treino do app.
+    const coachingOn =
+      isCoachingActive(coachingClient) &&
+      (coachingClient!.view_source === "coaching" ||
+        !(await isPremium(auth.user.id, request.headers.get("authorization")?.replace("Bearer ", "") ?? null).catch(() => false)));
+    if (coachingOn || programEntitlement) {
       return handleProgramWorkoutCompletion({
         supabase,
         userId: auth.user.id,
-        entitlement: programEntitlement,
+        entitlement: coachingOn
+          ? { id: coachingClient!.id, program_id: coachingClient!.program_id!, current_week: 1 }
+          : programEntitlement!,
+        rotating: coachingOn,
         selectedWorkoutKey,
         exerciseWeightsPayload,
         liked,
@@ -1053,6 +1065,8 @@ async function handleProgramWorkoutCompletion(input: {
   supabase: NonNullable<ReturnType<typeof import("@/lib/supabase-user").createSupabaseUserClient>>;
   userId: string;
   entitlement: { id: string; program_id: string; current_week: number };
+  /** Consultoria: treino em rodízio, nunca "semana concluída". */
+  rotating: boolean;
   selectedWorkoutKey: string | null;
   exerciseWeightsPayload: ExerciseWeightPayload[];
   liked: boolean | null;
@@ -1090,6 +1104,10 @@ async function handleProgramWorkoutCompletion(input: {
     return jsonError(INVALID_WORKOUT_MESSAGE, 400);
   }
 
+  // Progresso mostrado na tela: na consultoria, só o da volta atual (A, B, C).
+  const forDisplay = <T extends { completedSessions: number }>(stats: T): T =>
+    input.rotating ? { ...stats, completedSessions: rotateCompletedSessions(stats.completedSessions, totalSessions) } : stats;
+
   const [weekStats, todayCompletion, prevTotalWorkouts] = await Promise.all([
     getProgramWeekSessionStats(supabase, { userId, programId: program.id, planCycleId }),
     getUserWorkoutSessionForLocalDay(supabase, { userId, referenceDate: input.completionReference }),
@@ -1100,13 +1118,13 @@ async function handleProgramWorkoutCompletion(input: {
   if (todayCompletion.log) {
     return buildAlreadyCompletedTodayResponse({
       totalSessions,
-      sessionStats: weekStats,
+      sessionStats: forDisplay(weekStats),
       completion: todayCompletion.log,
       workoutKeys: validWorkoutKeys
     });
   }
 
-  if (weekStats.completedSessions >= totalSessions) {
+  if (!input.rotating && weekStats.completedSessions >= totalSessions) {
     return jsonError(PLAN_ALREADY_COMPLETED_MESSAGE, 409);
   }
 
@@ -1131,12 +1149,12 @@ async function handleProgramWorkoutCompletion(input: {
     if (isAlreadyCompletedTodayConflict(completionResult.error) || refreshedToday.log) {
       return buildAlreadyCompletedTodayResponse({
         totalSessions,
-        sessionStats: refreshedStats,
+        sessionStats: forDisplay(refreshedStats),
         completion: refreshedToday.log ?? null,
         workoutKeys: validWorkoutKeys
       });
     }
-    if (refreshedStats.completedSessions >= totalSessions) {
+    if (!input.rotating && refreshedStats.completedSessions >= totalSessions) {
       return jsonError(PLAN_ALREADY_COMPLETED_MESSAGE, 409);
     }
     sessionNumber = refreshedStats.completedSessions + 1;
@@ -1223,7 +1241,7 @@ async function handleProgramWorkoutCompletion(input: {
 
   return buildWorkoutCompletionSuccessResponse({
     totalSessions,
-    sessionStats: updatedStats,
+    sessionStats: forDisplay(updatedStats),
     completion: sessionLog,
     workoutKeys: validWorkoutKeys,
     prevTotalWorkouts,

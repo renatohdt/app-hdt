@@ -65,6 +65,14 @@ export async function getProgramWeekSessionStats(
   };
 }
 
+/**
+ * Consultoria: o treino gira A → B → C → A até o plano acabar, sem "semana
+ * concluída". Devolve quantas sessões da volta atual já foram feitas.
+ */
+export function rotateCompletedSessions(completedSessions: number, totalSessions: number): number {
+  return totalSessions > 0 ? completedSessions % totalSessions : 0;
+}
+
 /** Grava uma sessão concluída do programa. */
 export async function createProgramSessionLog(
   supabase: SupabaseLike,

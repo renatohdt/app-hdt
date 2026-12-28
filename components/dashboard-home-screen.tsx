@@ -12,6 +12,7 @@ import { getPlannedNext } from "@/lib/weekly-plan-app";
 import { CycleCompleteCard, CycleCompleteCelebration, resolveCycleCompleteMode } from "@/components/cycle-complete";
 import { ReferralRewardPopup } from "@/components/referral-reward-popup";
 import { ReferralExpiryPopup } from "@/components/referral-expiry-popup";
+import { CoachingEndedCard, CoachingSourceSwitch, TalkToRenatoButton, WorkoutAuthor } from "@/components/coaching-student";
 import { useSubscription } from "@/components/use-subscription";
 import { LevelBadge, LevelPopup, getLevelBalloon } from "@/components/level-badge";
 import { REGRESSION_MESSAGE } from "@/lib/user-level";
@@ -60,6 +61,9 @@ export function DashboardHomeScreen({
 }) {
   // Modo programa: presente apenas quando o usuário tem um programa comprado ativo.
   const program = data.raw.program ?? null;
+  // Consultoria do Renato: só existe para aluno e ex-aluno.
+  const coaching = data.raw.coaching ?? null;
+  const isCoachingWorkout = coaching?.source === "coaching";
   const [showGoalSheet, setShowGoalSheet] = useState(false);
   const [activeGoal, setActiveGoal] = useState<ActiveGoalShape>(data.activeGoal ?? null);
   // Histórico completo (todos os locais + extras) para a semana da Home.
@@ -89,7 +93,9 @@ export function DashboardHomeScreen({
   const firstName = normalizeDisplayName(data.user.firstName, data.user.name);
   // Só trata como free depois que a assinatura terminou de carregar.
   // Evita mostrar anúncio/banner premium para quem é premium durante o carregamento.
-  const isFreePlan = !subscriptionLoading && !subscription?.isPremium;
+  // Aluno da consultoria não é Premium, mas também não vê anúncio nem convite.
+  const isFreePlan =
+    !subscriptionLoading && !subscription?.isPremium && !subscription?.coaching && coaching?.status !== "active";
 
   // Pop-up "o que você está perdendo" (free): dias 3 e 7 de uso, depois a cada
   // 14 dias. Nunca por cima de outro pop-up; espera a home aparecer primeiro.
@@ -255,6 +261,18 @@ export function DashboardHomeScreen({
         ) : null}
       </div>
 
+      {coaching?.showEndNotice ? (
+        <CoachingEndedCard
+          firstName={firstName}
+          isPremium={Boolean(subscription?.isPremium)}
+          onSeePremium={() => setShowBannerUpsell(true)}
+          onDismissed={onReloadWorkout}
+        />
+      ) : null}
+      {coaching?.status === "active" && coaching.canSwitch ? (
+        <CoachingSourceSwitch coaching={coaching} userId={data.user.id} onChanged={onReloadWorkout} />
+      ) : null}
+
       {/* Treino de hoje: o que é, quanto tempo, onde, e em que ponto do ciclo. */}
       <div data-tour="home-workout">
       <Card className="rounded-[24px] border-primary/20 bg-[radial-gradient(circle_at_top_right,rgba(34,197,94,0.12),transparent_60%),linear-gradient(180deg,rgba(255,255,255,0.035),rgba(255,255,255,0.012))] p-5 shadow-none sm:p-5">
@@ -262,7 +280,15 @@ export function DashboardHomeScreen({
           {heroEyebrow}
           {locationLabel ? <span className="text-white/45"> · {locationLabel}</span> : null}
         </p>
-        <h2 className="mt-1.5 text-[24px] font-bold leading-tight text-white">{featuredWorkoutText}</h2>
+        <div className="mt-1.5 flex items-center justify-between gap-3">
+          <h2 className="text-[24px] font-bold leading-tight text-white">
+            <span className="whitespace-nowrap">{featuredWorkoutText}</span>
+            {program && featuredWorkout?.focus ? (
+              <span className="mt-0.5 block text-[16px] font-medium text-white/75">{featuredWorkout.focus}</span>
+            ) : null}
+          </h2>
+          <WorkoutAuthor coaching={coaching} />
+        </div>
 
         <div className="mt-3 flex flex-wrap gap-1.5">
           {plannedNextDayLabel ? <HeroChip>{capitalize(plannedNextDayLabel)}</HeroChip> : null}
@@ -278,7 +304,7 @@ export function DashboardHomeScreen({
           ) : null}
         </div>
 
-        {program ? (
+        {isCoachingWorkout ? null : program ? (
           <div className="mt-4 flex items-center justify-between gap-3 rounded-[16px] border border-white/[0.06] bg-white/[0.02] px-2 py-1.5">
             <button
               type="button"
@@ -346,6 +372,8 @@ export function DashboardHomeScreen({
       </Card>
 
       </div>
+
+      {isCoachingWorkout ? <TalkToRenatoButton firstName={firstName.split(/\s+/)[0] || firstName} /> : null}
 
       {/* Sua semana + meta pessoal. Espera a assinatura para não mostrar o convite
           "Planejar dias" (Premium) piscando para quem já é Premium. */}
@@ -433,7 +461,7 @@ export function DashboardHomeScreen({
       ) : null}
 
       {/* Premium: resumo da evolução de carga (o valor do plano, todo dia). */}
-      {!subscriptionLoading && subscription?.isPremium ? <HomeLoadCard /> : null}
+      {!subscriptionLoading && (subscription?.isPremium || subscription?.coaching) ? <HomeLoadCard /> : null}
 
       {/* Quadro de medalhas (substitui o antigo "Conquista recente"). */}
       <MedalBoard data={data} sessionLogs={allSessionLogs} />

@@ -37,7 +37,7 @@ export function AdMobBannerController({ barRef }: { barRef: RefObject<HTMLElemen
   const [overlayOpen, setOverlayOpen] = useState(false);
   const checkTimer = useRef<number | null>(null);
 
-  const isFreePlan = !loading && !subscription?.isPremium;
+  const isFreePlan = !loading && !subscription?.isPremium && !subscription?.coaching;
 
   // Observa a página para saber se algum pop-up/folha está aberto.
   useEffect(() => {

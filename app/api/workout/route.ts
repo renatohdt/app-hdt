@@ -26,7 +26,9 @@ import {
   isInBasicMode
 } from "@/lib/cycle-renewal";
 import { getActiveProgramEntitlement, getProgramById } from "@/lib/program-store";
-import { getProgramWeekSessionStats } from "@/lib/program-session-store";
+import { getProgramWeekSessionStats, rotateCompletedSessions } from "@/lib/program-session-store";
+import { getCoachingClient, resolveCoachingInfo } from "@/lib/coaching-client-store";
+import type { AppCoachingInfo } from "@/lib/app-workout";
 import { clampProgramWeek, getProgramTotalWeeks, getProgramWeeks, mapProgramWeekToWorkoutPlan } from "@/lib/program-workout-mapper";
 import { resolveExerciseVideoUrl } from "@/lib/exercise-video";
 // lib/workout-ai (OpenAI, ~4 mil linhas) é carregado só dentro do POST
@@ -85,6 +87,7 @@ export async function GET(request: NextRequest) {
     const now = new Date().toISOString();
     const [
       programEntitlement,
+      coachingClient,
       { data: user, error: userError },
       { data: workoutRecordInitial, error: workoutError },
       savedAnswers,
@@ -99,6 +102,7 @@ export async function GET(request: NextRequest) {
       referralAchievementResult
     ] = await Promise.all([
       getActiveProgramEntitlement(supabase, userId),
+      getCoachingClient(userId),
       supabase.from("users").select("id, name, created_at").eq("id", userId).maybeSingle(),
       fetchLatestWorkoutRecord(supabase, { userId, includeCreatedAt: true, scope: "WORKOUT" }),
       getUserAnswersByUserId(supabase, userId),
@@ -134,6 +138,21 @@ export async function GET(request: NextRequest) {
 
     // Modo programa: se o usuário tem um programa comprado ativo, ele tem
     // prioridade sobre o fluxo de treino por IA (que segue abaixo).
+    // Consultoria do Renato: vem antes de tudo, a menos que o aluno Premium
+    // tenha escolhido ver o treino do app.
+    const coaching = resolveCoachingInfo(coachingClient, {
+      isPremium: isPremiumUser,
+      hasAppWorkout: Boolean(workoutRecordInitial)
+    });
+    if (coaching?.status === "active" && coaching.source === "coaching" && coachingClient?.program_id) {
+      return await buildProgramWorkoutResponse(
+        request,
+        userId,
+        { id: coachingClient.id, program_id: coachingClient.program_id, current_week: 1 },
+        coaching
+      );
+    }
+
     if (programEntitlement) {
       return await buildProgramWorkoutResponse(request, userId, programEntitlement);
     }
@@ -207,6 +226,7 @@ export async function GET(request: NextRequest) {
         success: true,
         data: {
           hasWorkout: false,
+          coaching,
           user: {
             id: user.id,
             name: user.name
@@ -238,6 +258,7 @@ export async function GET(request: NextRequest) {
         success: true,
         data: {
           hasWorkout: false,
+          coaching,
           user: {
             id: user.id,
             name: user.name
@@ -315,6 +336,7 @@ export async function GET(request: NextRequest) {
       success: true,
       data: {
         hasWorkout: true,
+        coaching,
         workoutId: workoutRecord.id,
         availableLocations,
         replacementCount: replacementCountResult.count ?? 0,
@@ -397,7 +419,9 @@ function programLevelToExperience(level: string): Experience {
 async function buildProgramWorkoutResponse(
   request: NextRequest,
   userId: string,
-  entitlement: { id: string; program_id: string; current_week: number; expires_at: string }
+  entitlement: { id: string; program_id: string; current_week: number },
+  // Presente só na consultoria: treino em rodízio, sem semanas.
+  coaching: AppCoachingInfo | null = null
 ) {
   const admin = createSupabaseAdminClient();
   if (!admin) {
@@ -432,7 +456,7 @@ async function buildProgramWorkoutResponse(
 
   // Guarda a semana escolhida: a conclusão do treino (POST /complete) registra
   // a sessão nessa mesma semana.
-  if (week !== entitlement.current_week) {
+  if (!coaching && week !== entitlement.current_week) {
     const { error: weekError } = await admin
       .from("program_entitlements")
       .update({ current_week: week })
@@ -454,7 +478,9 @@ async function buildProgramWorkoutResponse(
 
   const sessionProgress = buildWorkoutSessionProgress({
     totalSessions: workout.sections.length,
-    completedSessions: weekStats.completedSessions,
+    completedSessions: coaching
+      ? rotateCompletedSessions(weekStats.completedSessions, workout.sections.length)
+      : weekStats.completedSessions,
     lastCompletedAt: weekStats.lastLog?.completedAt ?? null,
     lastCompletedWorkoutKey: weekStats.lastLog?.workoutKey ?? null,
     lastCompletedSessionNumber: weekStats.lastLog?.sessionNumber ?? null,
@@ -486,6 +512,7 @@ async function buildProgramWorkoutResponse(
     success: true,
     data: {
       hasWorkout: true,
+      coaching,
       workoutId: entitlement.id,
       replacementCount: 0,
       totalWorkoutsAllTime,

@@ -16,6 +16,7 @@ import { BeginnerTourOverlay, useBeginnerTour } from "@/components/beginner-tour
 import { CoachTipSheet, useCoachTips } from "@/components/coach-tips";
 import type { CoachTip } from "@/lib/coach-tips";
 import { CycleCompleteCard, CycleCompleteCelebration, resolveCycleCompleteMode } from "@/components/cycle-complete";
+import { CoachNote } from "@/components/coaching-student";
 import { useSubscription } from "@/components/use-subscription";
 import { PREMIUM_NUDGE_AT_WORKOUTS } from "@/components/workout-premium-nudge";
 import { getRequestErrorMessage, parseJsonResponse } from "@/lib/api";
@@ -561,7 +562,9 @@ export function TrainingScreen({ data, reloadWorkout, applyWorkoutUpdate }: {
   const cycleCompleteMode = resolveCycleCompleteMode(isPremiumUser, data.freeCycleRenewalAvailable);
   // Para exibir anúncios, só consideramos "free" depois que a assinatura carregou.
   // Evita anúncio piscar para premium durante o carregamento.
-  const showAds = !subscriptionLoading && !isPremiumUser;
+  // Aluno da consultoria: sem anúncios e sem convites do Premium.
+  const isCoachingStudent = Boolean(subscription?.coaching);
+  const showAds = !subscriptionLoading && !isPremiumUser && !isCoachingStudent;
   // Free: limite de 2 por programa | Premium: substituições ilimitadas
   const replacementLimitReached = !isPremiumUser && replacementCount >= 2;
   // Quantas substituições restam ao Free (para exibir no modal)
@@ -918,13 +921,13 @@ export function TrainingScreen({ data, reloadWorkout, applyWorkoutUpdate }: {
       const next = result.data.newTotalWorkouts ?? totalWorkoutsAllTime + 1;
       setTotalWorkoutsAllTime(next);
       const premiumNudgeAt =
-        !subscriptionLoading && !isPremiumUser && PREMIUM_NUDGE_AT_WORKOUTS.includes(next) ? next : null;
+        !subscriptionLoading && !isPremiumUser && !isCoachingStudent && PREMIUM_NUDGE_AT_WORKOUTS.includes(next) ? next : null;
       setPremiumNudgeWorkouts(premiumNudgeAt);
       // Lembrete do 6º/7º/8º treino — só quando não há convite Premium neste treino.
       setWorkoutMilestone(
         premiumNudgeAt
           ? null
-          : pickWorkoutMilestone({ totalWorkouts: next, isPremium: subscriptionLoading ? null : isPremiumUser })
+          : pickWorkoutMilestone({ totalWorkouts: next, isPremium: subscriptionLoading ? null : isPremiumUser || isCoachingStudent })
       );
       const unlocked =
         getNewlyUnlockedAchievement(prev, next) ??
@@ -1007,7 +1010,7 @@ export function TrainingScreen({ data, reloadWorkout, applyWorkoutUpdate }: {
           </div>
 
           <div data-tour="session-badge" className="whitespace-nowrap rounded-full border border-primary/15 bg-primary/10 px-3.5 py-2 text-[13px] font-semibold leading-none text-primary">
-            {sessionLabel}
+            {data.raw.coaching?.source === "coaching" ? "Consultoria" : sessionLabel}
           </div>
         </div>
 
@@ -1153,6 +1156,8 @@ export function TrainingScreen({ data, reloadWorkout, applyWorkoutUpdate }: {
         <div className="flex items-center justify-between gap-4">
           <h2 className="min-w-0 flex-1 text-[22px] font-semibold leading-tight text-white">
             {formatWorkoutDisplayTitle(workout.title, workout.day)}
+            {/* Nome dado pelo Renato na montagem, ex.: "Peito e bíceps". */}
+            {isProgram && workout.focus ? <span className="block text-[15px] font-medium text-white/75">{workout.focus}</span> : null}
           </h2>
           <div className="shrink-0 text-right">
             <p className="text-[0.65rem] font-semibold uppercase tracking-[0.18em] text-primary/84">Tempo estimado</p>
@@ -1161,8 +1166,7 @@ export function TrainingScreen({ data, reloadWorkout, applyWorkoutUpdate }: {
         </div>
         {formatTrainingStyleLabel(workout.trainingStyle) ||
         workout.sessionFormat?.protocol ||
-        workout.sessionFormat?.description ||
-        (isProgram && workout.rationale) ? (
+        workout.sessionFormat?.description ? (
           <div className="space-y-1">
             {formatTrainingStyleLabel(workout.trainingStyle) ? (
               <p className="text-xs font-semibold uppercase tracking-[0.14em] text-primary/80">
@@ -1176,16 +1180,9 @@ export function TrainingScreen({ data, reloadWorkout, applyWorkoutUpdate }: {
             {workout.sessionFormat?.description ? (
               <p className="mt-1 text-xs leading-snug text-white/45">{workout.sessionFormat.description}</p>
             ) : null}
-            {isProgram && workout.rationale ? (
-              <div className="mt-2 rounded-2xl border border-primary/20 bg-primary/10 p-3">
-                <p className="text-[0.65rem] font-semibold uppercase tracking-[0.18em] text-primary/80">
-                  Dica do treinador
-                </p>
-                <p className="mt-1 text-xs leading-snug text-white/75">{workout.rationale}</p>
-              </div>
-            ) : null}
           </div>
         ) : null}
+        {isProgram && workout.rationale ? <CoachNote text={workout.rationale} /> : null}
       </Card>
 
       <div className="space-y-3">

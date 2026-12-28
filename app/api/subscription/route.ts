@@ -1,6 +1,7 @@
 import { NextRequest } from "next/server";
 import { jsonError, jsonSuccess } from "@/lib/server-response";
 import { requireAuthenticatedUser } from "@/lib/server-auth";
+import { hasActiveCoaching } from "@/lib/coaching-client-store";
 import { getSubscriptionSummary } from "@/lib/subscription";
 import { logError } from "@/lib/server-logger";
 
@@ -19,9 +20,14 @@ export async function GET(request: NextRequest) {
     // Isso usa a política RLS "Users can read own subscription" (auth.uid() = user_id),
     // sem depender da SUPABASE_SERVICE_ROLE_KEY para leitura.
     const token = request.headers.get("authorization")?.replace("Bearer ", "") ?? null;
-    const summary = await getSubscriptionSummary(auth.user.id, token);
+    const [summary, coaching] = await Promise.all([
+      getSubscriptionSummary(auth.user.id, token),
+      hasActiveCoaching(auth.user.id).catch(() => false)
+    ]);
 
-    return jsonSuccess(summary);
+    // coaching: aluno da consultoria. NÃO é Premium, mas não vê anúncios nem
+    // convites do Premium e tem o gráfico de evolução de carga.
+    return jsonSuccess({ ...summary, coaching });
   } catch (error) {
     logError("SUBSCRIPTION", "Erro ao buscar assinatura", { error });
     return jsonError("Não foi possível verificar sua assinatura.", 500);

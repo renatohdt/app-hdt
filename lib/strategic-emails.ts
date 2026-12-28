@@ -13,6 +13,7 @@ import {
 } from "@/lib/email-templates";
 import { logError } from "@/lib/server-logger";
 import { createSupabaseAdminClient } from "@/lib/supabase-admin";
+import { hasActiveCoaching } from "@/lib/coaching-client-store";
 import { isPremium } from "@/lib/subscription";
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -90,11 +91,15 @@ export function sendPremiumOfferEmail(supabase: SupabaseClient, userId: string, 
 export function queueMilestoneEmailIfReached(userId: string, previousTotal: number, newTotal: number) {
   if (!(previousTotal < MILESTONE_WORKOUTS && newTotal >= MILESTONE_WORKOUTS)) return;
   runAfterResponse("milestone_10_workouts", async (supabase) => {
-    const premium = await isPremium(userId).catch(() => false);
+    // Aluno da consultoria não recebe a versão com convite do Premium.
+    const [premium, coaching] = await Promise.all([
+      isPremium(userId).catch(() => false),
+      hasActiveCoaching(userId).catch(() => false)
+    ]);
     return sendUserEmailOnce(supabase, {
       userId,
       kind: "milestone_10_workouts",
-      build: (firstName) => milestone10WorkoutsEmail(firstName, premium)
+      build: (firstName) => milestone10WorkoutsEmail(firstName, premium || coaching)
     });
   });
 }

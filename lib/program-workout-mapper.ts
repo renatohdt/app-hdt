@@ -77,6 +77,15 @@ function formatRest(rest?: number | string): string {
   return String(rest);
 }
 
+// 40s por série + descanso, no mínimo 5 min. Mesma conta do editor do admin.
+function estimateSessionMinutes(exercises: ProgramExercise[]): number {
+  const seconds = exercises.reduce((sum, ex) => {
+    const sets = Number(ex.sets) || 1;
+    return sum + sets * (40 + (Number(ex.rest_sec) || 0));
+  }, 0);
+  return Math.max(5, Math.round(seconds / 60));
+}
+
 /**
  * Converte a semana escolhida do programa para o formato WorkoutPlan que a tela
  * de treino já consome. Cada treino da semana vira uma "section".
@@ -93,7 +102,9 @@ export function mapProgramWeekToWorkoutPlan(
   const sessions = Array.isArray(week.sessions) ? week.sessions : [];
   const weekLabel = week.label ?? `Semana ${weekNumber}`;
 
-  const sections: WorkoutSection[] = sessions.map((session) => {
+  // Treino sem nenhum exercício (criado e não montado) não aparece para o aluno.
+  const filled = sessions.filter((s) => (s.exercises ?? []).some((ex) => typeof ex.name === "string" && ex.name.trim() !== ""));
+  const sections: WorkoutSection[] = filled.map((session) => {
     // Linha sem nome (ex.: exercício em branco salvo no admin) não vira card vazio.
     const exercises: WorkoutExercise[] = (session.exercises ?? [])
       .filter((ex) => typeof ex.name === "string" && ex.name.trim() !== "")
@@ -115,6 +126,7 @@ export function mapProgramWeekToWorkoutPlan(
       focus: session.name?.trim() || "",
       // Dica do treinador (escrita no admin) — exibida no card da sessão.
       rationale: session.tip?.trim() || null,
+      estimatedDurationMinutes: estimateSessionMinutes(session.exercises ?? []),
       // Mobilidade vai separada para aparecer sempre antes do aquecimento.
       mobility: exercises.filter((ex) => ex.blockType === "mobility"),
       exercises: exercises.filter((ex) => ex.blockType !== "mobility"),

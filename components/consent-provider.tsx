@@ -371,7 +371,8 @@ function ConsentManagedScripts({
   const isPixelPage = useIsPixelPage();
   const { subscription, loading: subscriptionLoading } = useSubscription();
   // isAdsAllowedHost: só no endereço oficial (nada de anúncio em link de teste da Vercel).
-  const canShowAds = canUseAds && !subscriptionLoading && !subscription?.isPremium && isAdsAllowedHost();
+  const canShowAds =
+    canUseAds && !subscriptionLoading && !subscription?.isPremium && !subscription?.coaching && isAdsAllowedHost();
   // No app das lojas NÃO carregamos o Meta Pixel (rastreamento de publicidade
   // de terceiros), pra ficar coerente com a declaração "sem rastreamento" da
   // Apple. No navegador segue normal (com consentimento). Anúncios AdSense no

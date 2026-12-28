@@ -181,6 +181,12 @@ export function AdminCoachingProtocol({ id }: { id: string }) {
         </div>
       </div>
 
+      {protocol.live ? (
+        <p className="rounded-xl bg-primary/15 px-4 py-2.5 text-[13px] text-white">
+          Este treino está liberado para {protocol.student ?? "o aluno"}. Ao salvar, a mudança aparece no app dele.
+        </p>
+      ) : null}
+
       {templateName !== null ? (
         <form
           onSubmit={(e) => {

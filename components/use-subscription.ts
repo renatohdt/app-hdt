@@ -15,6 +15,8 @@ type SubscriptionSummary = {
   // compatibilidade com respostas antigas em cache.
   source?: "free" | "stripe" | "pix" | "app_store" | "play_store" | "referral" | "program";
   accessUntil?: string | null;
+  // Aluno da consultoria: não é Premium, mas fica sem anúncios nem convites.
+  coaching?: boolean;
 };
 
 type UseSubscriptionResult = {

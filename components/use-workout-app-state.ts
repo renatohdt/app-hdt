@@ -352,6 +352,9 @@ export function useWorkoutAppState({ searchUserId }: { searchUserId?: string | n
   }
 
   const data = useMemo(() => buildAppWorkoutData(payload), [payload]);
+  // Ex-aluno da consultoria sem nenhum treino no app.
+  const coachingEnded =
+    payload?.coaching?.status === "ended" && !payload.coaching.hasAppWorkout ? { name: payload.user?.name ?? null } : null;
 
   return {
     loading,
@@ -361,6 +364,7 @@ export function useWorkoutAppState({ searchUserId }: { searchUserId?: string | n
     generatingWorkout,
     changingWeek,
     data,
+    coachingEnded,
     handleGenerateWorkoutNow,
     changeProgramWeek,
     reloadWorkout,

@@ -317,11 +317,11 @@ export function WorkoutBuilder({
                     </ul>
                   ) : null}
                   <textarea
-                    aria-label={`Dica do Treino ${workout.key} para o aluno`}
+                    aria-label={`Recado do Treino ${workout.key} para o aluno`}
                     value={workout.tip}
                     maxLength={500}
                     rows={2}
-                    placeholder="Dica para o aluno neste treino (opcional)"
+                    placeholder="Recado do Renato neste treino (opcional)"
                     onChange={(e) => change(value.map((w) => (w.uid === workout.uid ? { ...w, tip: e.target.value } : w)))}
                     className={clsx(fieldClass, "py-2 text-[13px]")}
                   />

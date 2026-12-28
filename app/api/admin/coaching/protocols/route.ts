@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { recordAdminAuditLog } from "@/lib/admin-audit";
+import { todayInSaoPaulo } from "@/lib/coaching-client-store";
 import { requireAdminUser } from "@/lib/server-auth";
 import { logError } from "@/lib/server-logger";
 import { jsonError, jsonSuccess } from "@/lib/server-response";
@@ -39,6 +40,8 @@ export type ProtocolDetail = {
   ends_on: string | null;
   updated_at: string;
   sessions: StoredSession[];
+  /** Liberado agora para um aluno: o que for salvo aparece na hora no app. */
+  live: boolean;
 };
 
 type ProtocolRow = {
@@ -115,6 +118,12 @@ export async function GET(request: Request) {
       }
       if (!data) return jsonError("Protocolo não encontrado.", 404);
       const row = data as unknown as ProtocolRow;
+      const { count: liveCount } = await supabase
+        .from("coaching_clients")
+        .select("id", { count: "exact", head: true })
+        .eq("program_id", id)
+        .eq("status", "active")
+        .gte("ends_on", todayInSaoPaulo());
       const detail: ProtocolDetail = {
         id: row.id,
         kind: row.kind,
@@ -123,7 +132,8 @@ export async function GET(request: Request) {
         starts_on: row.starts_on,
         ends_on: row.ends_on,
         updated_at: row.updated_at,
-        sessions: readSessions(row.content)
+        sessions: readSessions(row.content),
+        live: (liveCount ?? 0) > 0
       };
       return jsonSuccess(detail);
     }

@@ -42,6 +42,19 @@ export type AppLevelData = {
   regressionMessage: string | null;
 };
 
+/** Consultoria do Renato. Só existe para quem é ou já foi aluno. */
+export type AppCoachingInfo = {
+  status: "active" | "ended";
+  /** Treino que está na tela: do Renato ou do app. */
+  source: "coaching" | "app";
+  /** Aluno que também é Premium e tem treino no app pode alternar. */
+  canSwitch: boolean;
+  /** Já criou treino no app. false = veio de fora: não citar o "Treino do App". */
+  hasAppWorkout: boolean;
+  /** Consultoria acabou e a pessoa ainda não fechou o aviso. */
+  showEndNotice: boolean;
+};
+
 export type AppWorkoutPayload = {
   hasWorkout?: boolean;
   workoutId?: string | null;
@@ -83,6 +96,7 @@ export type AppWorkoutPayload = {
     weekLabel: string;
     weeks: { week: number; label: string }[];
   } | null;
+  coaching?: AppCoachingInfo | null;
 };
 
 export type AppWorkoutData = {

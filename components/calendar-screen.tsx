@@ -98,7 +98,7 @@ export function CalendarScreen({ data }: { data: AppWorkoutData }) {
   const [selectedDateKey, setSelectedDateKey] = useState<string | null>(null);
   const { subscription, loading: subscriptionLoading } = useSubscription();
   // Só trata como free depois que a assinatura carregou (evita anúncio piscar para premium).
-  const isFreePlan = !subscriptionLoading && !subscription?.isPremium;
+  const isFreePlan = !subscriptionLoading && !subscription?.isPremium && !subscription?.coaching;
   const isPremiumPlan = !subscriptionLoading && Boolean(subscription?.isPremium);
 
   // "Minha semana": dias escolhidos (Premium). Padrão = distribuição pela frequência.

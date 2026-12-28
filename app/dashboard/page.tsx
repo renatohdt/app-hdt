@@ -4,6 +4,7 @@ import { Suspense } from "react";
 import { useSearchParams } from "next/navigation";
 import { AppSessionTracker } from "@/components/app-session-tracker";
 import { DashboardHomeScreen } from "@/components/dashboard-home-screen";
+import { CoachingEndedScreen } from "@/components/coaching-student";
 import { DashboardLoadingScreen, AppWorkoutUnavailableScreen } from "@/components/app-workout-states";
 import { useWorkoutAppState } from "@/components/use-workout-app-state";
 
@@ -25,6 +26,7 @@ function DashboardContent() {
     generatingWorkout,
     changingWeek,
     data,
+    coachingEnded,
     handleGenerateWorkoutNow,
     changeProgramWeek,
     reloadWorkout
@@ -34,6 +36,11 @@ function DashboardContent() {
 
   if (loading) {
     return <DashboardLoadingScreen />;
+  }
+
+  // Consultoria acabou e a pessoa nunca criou treino no app: pergunta como seguir.
+  if (!error && noWorkout && coachingEnded) {
+    return <CoachingEndedScreen name={coachingEnded.name} />;
   }
 
   if (error || noWorkout || !data) {
