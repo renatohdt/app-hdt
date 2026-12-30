@@ -1,6 +1,7 @@
 import { COACHING_STATUSES, type CoachingStatus } from "@/lib/coaching";
 import { todayInSaoPaulo } from "@/lib/coaching-client-store";
 import { daysBetween, type CoachingStudentRow, type StudentPhase } from "@/lib/coaching-students";
+import { findAccountIdsByEmail } from "@/lib/coaching-accounts";
 import { requireAdminUser } from "@/lib/server-auth";
 import { logError, logInfo } from "@/lib/server-logger";
 import { jsonError, jsonSuccess } from "@/lib/server-response";
@@ -33,6 +34,8 @@ export type AdminCoachingApplication = {
   contacted_at: string | null;
   created_at: string;
   updated_at: string;
+  /** Conta ligada ao lead ou achada pelo e-mail informado. */
+  has_account: boolean;
   // Só para quem já tem conta no app:
   premium: { active: boolean; source: string | null } | null;
   total_workouts: number | null;
@@ -63,8 +66,11 @@ export async function GET(request: Request) {
       return jsonError("Não foi possível carregar os leads.", 500);
     }
 
-    const applications = (rows ?? []) as Omit<AdminCoachingApplication, "premium" | "total_workouts" | "last_workout_at">[];
-    const userIds = Array.from(new Set(applications.map((a) => a.user_id).filter((id): id is string => Boolean(id))));
+    const applications = (rows ?? []) as Omit<AdminCoachingApplication, "has_account" | "premium" | "total_workouts" | "last_workout_at">[];
+    const idsByEmail = await findAccountIdsByEmail(supabase, applications.filter((a) => !a.user_id).map((a) => a.email));
+    const accountOf = (a: { user_id: string | null; email: string | null }) =>
+      a.user_id ?? idsByEmail.get(a.email?.trim().toLowerCase() ?? "") ?? null;
+    const userIds = Array.from(new Set(applications.map(accountOf).filter((id): id is string => Boolean(id))));
 
     // Para quem já usa o app: Premium ativo? Quantos treinos? Último treino?
     const enrich = new Map<string, { premium: { active: boolean; source: string | null }; total: number; last: string | null }>();
@@ -89,9 +95,11 @@ export async function GET(request: Request) {
     );
 
     const result: AdminCoachingApplication[] = applications.map((a) => {
-      const extra = a.user_id ? enrich.get(a.user_id) : undefined;
+      const accountId = accountOf(a);
+      const extra = accountId ? enrich.get(accountId) : undefined;
       return {
         ...a,
+        has_account: Boolean(accountId),
         premium: extra?.premium ?? null,
         total_workouts: extra ? extra.total : null,
         last_workout_at: extra?.last ?? null

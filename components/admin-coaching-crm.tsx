@@ -105,6 +105,10 @@ function premiumMessage(lead: AdminCoachingApplication) {
   return `Oi ${firstName(lead.name)}, aqui é o Renato! Li suas respostas com atenção. Neste momento, acho que o melhor caminho pra você é começar pelo Premium do Hora do Treino: o treino é montado com o meu método e evolui com você. Quer que eu te mande como funciona?`;
 }
 
+function accountMessage(lead: AdminCoachingApplication) {
+  return `Oi ${firstName(lead.name)}, aqui é o Renato! Para eu liberar seu treino, crie sua conta no app por este link: ${window.location.origin}/criar-conta?aplicacao=${lead.id}`;
+}
+
 /** Botão certo para cada pendência: resolver na ficha ou chamar no WhatsApp. */
 function alertAction(student: CoachingStudentRow, alert: StudentAlert): { label: string; whatsapp?: string } {
   const name = firstName(student.name);
@@ -540,9 +544,9 @@ function LeadsList({
                   <th scope="row" className="p-0 text-left">
                     <button type="button" className="min-h-12 w-full px-4 py-1.5 text-left text-sm font-bold text-white">
                       {lead.name}
-                      {lead.premium?.active || lead.answers.waitlist ? (
+                      {lead.premium?.active || lead.answers.waitlist || !lead.has_account ? (
                         <span className="block text-xs font-semibold text-amber-300">
-                          {[lead.premium?.active ? "Já é Premium" : null, lead.answers.waitlist ? "Lista de espera" : null].filter(Boolean).join(", ")}
+                          {[lead.premium?.active ? "Já é Premium" : null, !lead.has_account ? "Sem conta no app" : null, lead.answers.waitlist ? "Lista de espera" : null].filter(Boolean).join(", ")}
                         </span>
                       ) : null}
                     </button>
@@ -608,7 +612,7 @@ function LeadDetail({
   }
 
   const answerRows = [
-    ...(lead.source === "site"
+    ...(lead.answers.site_goal
       ? [
           { label: "Objetivo", value: coachingAnswerLabel("site_goal", lead.answers.site_goal as string) },
           { label: "Local", value: coachingAnswerLabel("site_location", lead.answers.site_location as string) },
@@ -679,6 +683,20 @@ function LeadDetail({
       >
         Chamar no WhatsApp
       </a>
+
+      {!lead.has_account ? (
+        <div className="space-y-3 rounded-2xl border border-amber-300/30 bg-amber-300/10 p-4">
+          <p className="text-[13.5px] leading-5 text-white/85">
+            <b className="text-white">Falta criar a conta no app.</b>{" "}
+            {lead.answers.uses_app === true
+              ? "Disse que já usa o app, mas não achei conta com este e-mail. Confirme com a pessoa qual e-mail ela usa."
+              : "Sem a conta, você ainda não consegue liberar o treino."}
+          </p>
+          <a href={buildWhatsappLink(lead.whatsapp, accountMessage(lead))} target="_blank" rel="noopener noreferrer" className={outlineButton}>
+            Enviar link da conta no WhatsApp
+          </a>
+        </div>
+      ) : null}
 
       {!isStudent ? (
         <div className="grid grid-cols-2 gap-2">

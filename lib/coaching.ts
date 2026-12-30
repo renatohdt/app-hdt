@@ -139,6 +139,8 @@ export type CoachingAnswers = Partial<Record<CoachingQuestionId, string | string
   site_goal?: string;
   site_location?: string;
   site_days?: string;
+  /** Página pública, sem login: disse que já usa o app? */
+  uses_app?: boolean;
 };
 
 export type CoachingTemperature = "quente" | "morno" | "frio";
@@ -236,6 +238,7 @@ export function sanitizeCoachingAnswers(raw: unknown, source: "app" | "site"): C
     pick("site_goal", SITE_GOAL_OPTIONS);
     pick("site_location", SITE_LOCATION_OPTIONS);
     pick("site_days", SITE_DAYS_OPTIONS);
+    if (typeof input.uses_app === "boolean") clean.uses_app = input.uses_app;
   }
 
   return clean;

@@ -7,6 +7,8 @@ import { useRouter } from "next/navigation";
 import { useConsentPreferences } from "@/components/consent-provider";
 import { Button, Card } from "@/components/ui";
 import { getRequestErrorMessage, parseJsonResponse } from "@/lib/api";
+import { clearCoachingSignup, readCoachingSignup, type CoachingSignup } from "@/lib/coaching-signup";
+import { capturePostHog } from "@/lib/posthog-client";
 import { trackEvent as trackAppEvent } from "@/lib/analytics-client";
 import { trackMetaCompleteRegistration } from "@/lib/facebook-pixel";
 import { trackOpenAiRegistration } from "@/lib/openai-pixel";
@@ -49,6 +51,8 @@ export function QuizForm() {
   const hasMountedStepRef = useRef(false);
   const shouldScrollToStepRef = useRef(false);
   const isSubmittingRef = useRef(false);
+  // Veio da aplicação da consultoria? null = cadastro comum.
+  const coachingRef = useRef<CoachingSignup | null>(null);
 
   // Passos visíveis: o passo de materiais ("equipment") só aparece quando o
   // local é "casa". No condomínio os exercícios/equipamentos vêm do que foi
@@ -63,6 +67,15 @@ export function QuizForm() {
 
   useEffect(() => {
     trackAppEvent("home_view", null, { source: "landing_page" });
+  }, []);
+
+  // Quem acabou de aplicar para a consultoria não digita nome e e-mail de novo.
+  useEffect(() => {
+    const signup = readCoachingSignup(window.location.search);
+    coachingRef.current = signup;
+    if (signup?.name || signup?.email) {
+      setAccount((current) => ({ ...current, name: current.name || signup.name, email: current.email || signup.email }));
+    }
   }, []);
 
   // Preenche o cupom de indicação automaticamente.
@@ -371,6 +384,19 @@ export function QuizForm() {
             })
           });
 
+          // A conta já existe mesmo se o treino falhar: liga ao lead da consultoria.
+          if (coachingRef.current?.applicationId) {
+            try {
+              await fetchWithAuth("/api/coaching/link", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ application_id: coachingRef.current.applicationId })
+              });
+            } catch {
+              // não trava o cadastro; o admin ainda acha a conta pelo e-mail
+            }
+          }
+
           if (!response.ok) {
             const payload = await parseJsonResponse<{ success: false; error?: string }>(response);
             throw new Error(payload.error ?? "Erro na requisição.");
@@ -420,7 +446,13 @@ export function QuizForm() {
           const destination =
             nextParam && nextParam.startsWith("/") && !nextParam.startsWith("//")
               ? nextParam
-              : "/escolher-plano";
+              : coachingRef.current
+                ? "/dashboard"
+                : "/escolher-plano";
+          if (coachingRef.current) {
+            capturePostHog("coaching_account_created");
+            clearCoachingSignup();
+          }
           router.push(destination);
           router.refresh();
         } catch (submissionError) {

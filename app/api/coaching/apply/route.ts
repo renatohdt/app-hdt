@@ -14,12 +14,14 @@ export const dynamic = "force-dynamic";
 
 // Aplicação para a consultoria do Renato.
 //
-// GET  /api/coaching/apply → { open, alreadyApplied }
+// GET  /api/coaching/apply → { open, alreadyApplied, loggedIn }
 //   open: inscrições abertas? (fechadas = vira lista de espera)
 //   alreadyApplied: o usuário logado já tem uma aplicação em andamento
 // POST /api/coaching/apply → grava a aplicação (com ou sem conta)
 //   Do app (logado): nome e e-mail vêm da conta.
-//   Da página pública: nome, e-mail, objetivo, local e dias vêm do formulário.
+//   Da página pública, sem login: nome e e-mail vêm do formulário. Objetivo,
+//   local e dias vêm do questionário do app, quando a pessoa cria a conta.
+//   Devolve application_id para ligar a conta nova a esta aplicação.
 // Só o servidor grava (a tabela não tem policy de acesso direto).
 
 const OPEN_STATUSES = ["nova", "em_conversa", "aprovada"];
@@ -47,7 +49,7 @@ export async function GET(request: Request) {
     alreadyApplied = Boolean(data?.length);
   }
 
-  return jsonSuccess({ open, alreadyApplied });
+  return jsonSuccess({ open, alreadyApplied, loggedIn: Boolean(user) });
 }
 
 export async function POST(request: Request) {
@@ -91,9 +93,6 @@ export async function POST(request: Request) {
     } else {
       if (!name) return jsonError("Informe seu nome.", 400);
       if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return jsonError("Informe um e-mail válido.", 400);
-      if (!answers.site_goal || !answers.site_location || !answers.site_days) {
-        return jsonError("Responda todas as perguntas para enviar.", 400);
-      }
     }
 
     const open = await readApplicationsOpen(supabase);
@@ -108,7 +107,7 @@ export async function POST(request: Request) {
     // Atualiza as respostas em vez de criar outra linha.
     let existingQuery = supabase
       .from("coaching_applications")
-      .select("id")
+      .select("id, user_id, email")
       .in("status", OPEN_STATUSES)
       .order("created_at", { ascending: false })
       .limit(1);
@@ -116,12 +115,12 @@ export async function POST(request: Request) {
       ? existingQuery.or(`user_id.eq.${user.id},whatsapp.eq.${whatsapp}`)
       : existingQuery.eq("whatsapp", whatsapp);
     const { data: existing } = await existingQuery;
+    const current = existing?.[0] as { id: string; user_id: string | null; email: string | null } | undefined;
 
+    // Sem login não mexe na identidade de um lead que já está ligado a uma conta.
+    const keepIdentity = !user && Boolean(current?.user_id);
     const row = {
-      user_id: user?.id ?? null,
-      source,
-      name,
-      email: email || null,
+      ...(keepIdentity ? {} : { user_id: user?.id ?? null, source, name, email: email || null }),
       whatsapp,
       best_contact_time: bestContactTime,
       answers: storedAnswers,
@@ -131,9 +130,9 @@ export async function POST(request: Request) {
       updated_at: new Date().toISOString()
     };
 
-    const result = existing?.length
-      ? await supabase.from("coaching_applications").update(row).eq("id", existing[0].id).select("id").single()
-      : await supabase.from("coaching_applications").insert(row).select("id").single();
+    const result = current
+      ? await supabase.from("coaching_applications").update(row).eq("id", current.id).select("id").single()
+      : await supabase.from("coaching_applications").insert({ ...row, name, whatsapp }).select("id").single();
 
     if (result.error) {
       logError("COACHING", "Falha ao gravar aplicação", { error: result.error.message, source });
@@ -145,10 +144,13 @@ export async function POST(request: Request) {
       source,
       temperature,
       waitlist: !open,
-      updated: Boolean(existing?.length)
+      updated: Boolean(current)
     });
 
-    return jsonSuccess({ id: result.data?.id, waitlist: !open }, 201);
+    // O id só volta para quem fez a aplicação (nova, ou a mesma com o mesmo e-mail):
+    // saber o WhatsApp de alguém não basta para ligar outra conta ao lead dele.
+    const canLink = !user && (!current || (!current.user_id && current.email === email));
+    return jsonSuccess({ application_id: canLink ? (result.data?.id ?? null) : null, waitlist: !open }, 201);
   } catch (error) {
     logError("COACHING", "Erro inesperado na aplicação", {
       error: error instanceof Error ? error.message : String(error)

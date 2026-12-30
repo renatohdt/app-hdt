@@ -7,44 +7,47 @@ import { useEffect, useMemo, useState } from "react";
 import { avatarSrc } from "@/lib/avatar";
 import { fetchWithAuth } from "@/lib/authenticated-fetch";
 import { parseJsonResponse } from "@/lib/api";
-import {
-  COACHING_QUESTIONS,
-  SITE_DAYS_OPTIONS,
-  SITE_GOAL_OPTIONS,
-  SITE_LOCATION_OPTIONS,
-  type CoachingAnswers,
-  type CoachingOption
-} from "@/lib/coaching";
+import { COACHING_QUESTIONS, type CoachingAnswers } from "@/lib/coaching";
+import { saveCoachingSignup } from "@/lib/coaching-signup";
 import { capturePostHog } from "@/lib/posthog-client";
 
 // Formulário de aplicação para a consultoria — uma pergunta por tela.
 // mode="app": usuário logado (nome/e-mail/objetivo/local já vêm da conta).
-// mode="site": página pública, para quem ainda não usa o app.
+// mode="site": página pública. Logado, vai direto para as perguntas. Sem login,
+// pergunta primeiro se já usa o app:
+//   sim → entra na conta e volta (ou segue sem entrar, com o e-mail da conta)
+//   não → deixa nome e e-mail; depois de enviar, pode criar a conta e ganhar
+//         um treino gratuito. O lead é salvo antes disso.
 
 type Step =
+  | { kind: "uses-app" }
+  | { kind: "login" }
   | { kind: "contact-site" }
-  | { kind: "choice"; id: "site_goal" | "site_location" | "site_days"; title: string; options: CoachingOption[] }
   | { kind: "question"; index: number }
   | { kind: "whatsapp" };
 
-type ApplyStatus = { open: boolean; alreadyApplied: boolean };
+type ApplyStatus = { open: boolean; alreadyApplied: boolean; loggedIn: boolean };
+
+const LOGIN_HREF = `/login?next=${encodeURIComponent("/consultoria?continuar=1")}`;
 
 const chipBase =
   "min-h-12 rounded-2xl border px-4 py-3 text-left text-[15px] font-medium transition focus:outline-none focus-visible:ring-2 focus-visible:ring-primary/60";
 
 export function CoachingApplicationForm({ mode, backHref }: { mode: "app" | "site"; backHref?: string }) {
+  const [status, setStatus] = useState<ApplyStatus | null>(null);
+  const [usesApp, setUsesApp] = useState<boolean | null>(null);
+  const anonymous = mode === "site" && !status?.loggedIn;
   const steps = useMemo<Step[]>(() => {
     const list: Step[] = [];
-    if (mode === "site") {
+    if (anonymous) {
+      list.push({ kind: "uses-app" });
+      if (usesApp) list.push({ kind: "login" });
       list.push({ kind: "contact-site" });
-      list.push({ kind: "choice", id: "site_goal", title: "Qual é o seu principal objetivo?", options: SITE_GOAL_OPTIONS });
-      list.push({ kind: "choice", id: "site_location", title: "Onde você vai treinar?", options: SITE_LOCATION_OPTIONS });
-      list.push({ kind: "choice", id: "site_days", title: "Quantos dias por semana você consegue treinar?", options: SITE_DAYS_OPTIONS });
     }
     COACHING_QUESTIONS.forEach((_, index) => list.push({ kind: "question", index }));
     list.push({ kind: "whatsapp" });
     return list;
-  }, [mode]);
+  }, [anonymous, usesApp]);
 
   const [stepIndex, setStepIndex] = useState(-1); // -1 = tela de abertura
   const [answers, setAnswers] = useState<CoachingAnswers>({});
@@ -56,16 +59,23 @@ export function CoachingApplicationForm({ mode, backHref }: { mode: "app" | "sit
   const [sending, setSending] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [done, setDone] = useState<null | { waitlist: boolean }>(null);
-  const [status, setStatus] = useState<ApplyStatus | null>(null);
+  const [checking, setChecking] = useState(mode === "site");
 
   useEffect(() => {
     let cancelled = false;
     fetchWithAuth("/api/coaching/apply")
       .then((r) => parseJsonResponse<{ success: boolean; data?: ApplyStatus }>(r))
       .then((result) => {
-        if (!cancelled && result.data) setStatus(result.data);
+        if (cancelled || !result.data) return;
+        setStatus(result.data);
+        // Voltou do login: já cai nas perguntas.
+        const params = new URLSearchParams(window.location.search);
+        if (mode === "site" && result.data.loggedIn && params.get("continuar") === "1") setStepIndex(0);
       })
-      .catch(() => null);
+      .catch(() => null)
+      .finally(() => {
+        if (!cancelled) setChecking(false);
+      });
     capturePostHog("coaching_form_viewed", { source: mode });
     return () => {
       cancelled = true;
@@ -92,6 +102,12 @@ export function CoachingApplicationForm({ mode, backHref }: { mode: "app" | "sit
 
   function pickSingle(id: string, value: string) {
     setAnswers((prev) => ({ ...prev, [id]: value }));
+    window.setTimeout(goNext, 180);
+  }
+
+  function answerUsesApp(value: boolean) {
+    capturePostHog("coaching_uses_app_answered", { uses_app: value });
+    setUsesApp(value);
     window.setTimeout(goNext, 180);
   }
 
@@ -123,15 +139,18 @@ export function CoachingApplicationForm({ mode, backHref }: { mode: "app" | "sit
           whatsapp,
           best_contact_time: bestTime,
           contact_consent: consent,
-          answers
+          answers: anonymous ? { ...answers, uses_app: usesApp === true } : answers
         })
       });
-      const result = await parseJsonResponse<{ success: boolean; error?: string; data?: { waitlist: boolean } }>(response);
+      const result = await parseJsonResponse<{ success: boolean; error?: string; data?: { waitlist: boolean; application_id: string | null } }>(response);
       if (!response.ok || !result.success) {
         setError(result.error ?? "Não foi possível enviar agora. Tente de novo.");
         return;
       }
       capturePostHog("coaching_application_submitted", { source: mode, waitlist: Boolean(result.data?.waitlist) });
+      if (anonymous) {
+        saveCoachingSignup({ applicationId: result.data?.application_id ?? null, name: name.trim(), email: email.trim() });
+      }
       setDone({ waitlist: Boolean(result.data?.waitlist) });
     } catch {
       setError("Sem conexão. Confira a internet e tente de novo.");
@@ -158,6 +177,26 @@ export function CoachingApplicationForm({ mode, backHref }: { mode: "app" | "sit
             <Link href={backHref} className="mt-4 inline-flex min-h-12 items-center rounded-2xl bg-primary px-6 font-semibold text-black">
               Voltar
             </Link>
+          ) : null}
+          {mode === "site" && !anonymous ? (
+            <Link href="/dashboard" className="mt-4 inline-flex min-h-12 items-center rounded-2xl bg-primary px-6 font-semibold text-black">
+              Ver meu treino
+            </Link>
+          ) : null}
+          {anonymous && !usesApp ? (
+            <div className="mt-4 w-full rounded-[22px] border border-white/10 bg-white/[0.04] p-5 text-left">
+              <h2 className="text-lg font-bold leading-snug text-white">Quer começar a treinar hoje?</h2>
+              <p className="mt-2 text-[15px] leading-6 text-white/70">
+                Enquanto eu leio suas respostas, crie sua conta no app e receba um treino gratuito. Leva uns 2 minutos.
+              </p>
+              <Link
+                href="/criar-conta?consultoria=1"
+                onClick={() => capturePostHog("coaching_free_workout_clicked")}
+                className="mt-4 flex min-h-[52px] items-center justify-center rounded-2xl bg-primary px-6 text-base font-bold text-black"
+              >
+                Quero meu treino gratuito
+              </Link>
+            </div>
           ) : null}
         </div>
       </Frame>
@@ -188,7 +227,8 @@ export function CoachingApplicationForm({ mode, backHref }: { mode: "app" | "sit
           <button
             type="button"
             onClick={start}
-            className="mt-2 inline-flex min-h-[52px] items-center justify-center rounded-2xl bg-primary px-6 text-base font-bold text-black"
+            disabled={checking}
+            className="mt-2 inline-flex min-h-[52px] items-center justify-center rounded-2xl bg-primary px-6 text-base font-bold text-black disabled:opacity-60"
           >
             {closed ? "Entrar na lista de espera" : "Quero minha vaga"}
           </button>
@@ -199,9 +239,40 @@ export function CoachingApplicationForm({ mode, backHref }: { mode: "app" | "sit
 
   return (
     <Frame backHref={backHref} onBack={goBack} progress={progress}>
+      {step?.kind === "uses-app" ? (
+        <div className="flex flex-col gap-4">
+          <Title>Você já usa o app Hora do Treino?</Title>
+          <div className="grid gap-2.5">
+            {([true, false] as const).map((value) => (
+              <button
+                key={String(value)}
+                type="button"
+                onClick={() => answerUsesApp(value)}
+                className={clsx(chipBase, usesApp === value ? "border-primary bg-primary/15 text-white" : "border-white/[0.12] bg-white/[0.03] text-white/85")}
+              >
+                {value ? "Sim, já uso" : "Ainda não"}
+              </button>
+            ))}
+          </div>
+        </div>
+      ) : null}
+
+      {step?.kind === "login" ? (
+        <div className="flex flex-col gap-4">
+          <Title>Entre na sua conta</Title>
+          <p className="-mt-2 text-[15px] leading-6 text-white/70">Assim eu já vejo seus treinos no app. Depois você volta direto para as perguntas.</p>
+          <Link href={LOGIN_HREF} className="inline-flex min-h-[52px] items-center justify-center rounded-2xl bg-primary px-6 text-base font-bold text-black">
+            Entrar
+          </Link>
+          <button type="button" onClick={goNext} className="min-h-12 rounded-2xl border border-white/20 px-6 text-[15px] font-semibold text-white">
+            Continuar sem entrar
+          </button>
+        </div>
+      ) : null}
+
       {step?.kind === "contact-site" ? (
         <div className="flex flex-col gap-4">
-          <Title>Antes de tudo, como posso te chamar?</Title>
+          <Title>{usesApp ? "Qual é o e-mail da sua conta no app?" : "Antes de tudo, como posso te chamar?"}</Title>
           <Field label="Seu nome" id="coach-name">
             <input id="coach-name" value={name} onChange={(e) => setName(e.target.value)} autoComplete="name" className={inputClass} />
           </Field>
@@ -209,24 +280,6 @@ export function CoachingApplicationForm({ mode, backHref }: { mode: "app" | "sit
             <input id="coach-email" type="email" value={email} onChange={(e) => setEmail(e.target.value)} autoComplete="email" className={inputClass} />
           </Field>
           <NextButton disabled={!name.trim() || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim())} onClick={goNext} />
-        </div>
-      ) : null}
-
-      {step?.kind === "choice" ? (
-        <div className="flex flex-col gap-4">
-          <Title>{step.title}</Title>
-          <div className="grid gap-2.5">
-            {step.options.map((option) => (
-              <button
-                key={option.value}
-                type="button"
-                onClick={() => pickSingle(step.id, option.value)}
-                className={clsx(chipBase, answers[step.id] === option.value ? "border-primary bg-primary/15 text-white" : "border-white/12 bg-white/[0.03] text-white/85")}
-              >
-                {option.label}
-              </button>
-            ))}
-          </div>
         </div>
       ) : null}
 

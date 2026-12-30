@@ -1,5 +1,6 @@
 import { recordAdminAuditLog } from "@/lib/admin-audit";
 import { todayInSaoPaulo } from "@/lib/coaching-client-store";
+import { findAccountIdsByEmail } from "@/lib/coaching-accounts";
 import { requireAdminUser } from "@/lib/server-auth";
 import { logError } from "@/lib/server-logger";
 import { jsonError, jsonSuccess } from "@/lib/server-response";
@@ -72,21 +73,22 @@ async function readLead(supabase: Supabase, applicationId: string) {
   return data as { id: string; name: string; email: string | null; user_id: string | null; status: string } | null;
 }
 
-async function readAccount(supabase: Supabase, filter: { id?: string | null; email?: string | null }) {
-  const query = supabase.from("users").select("id, name, email").is("deleted_at", null);
-  if (filter.id) {
-    const { data, error } = await query.eq("id", filter.id).maybeSingle();
-    if (error) throw new Error(error.message);
-    return data as AdminCoachingClient["account"];
-  }
-  if (filter.email) {
-    // Igualdade sem diferenciar maiúsculas (escapa os curingas do ilike).
-    const exact = filter.email.trim().replace(/[\\%_]/g, "\\$&");
-    const { data, error } = await query.ilike("email", exact).limit(2);
-    if (error) throw new Error(error.message);
-    return data?.length === 1 ? (data[0] as AdminCoachingClient["account"]) : null;
-  }
-  return null;
+async function readAccount(
+  supabase: Supabase,
+  filter: { id?: string | null; email?: string | null }
+): Promise<AdminCoachingClient["account"]> {
+  const email = filter.email?.trim().toLowerCase();
+  const id = filter.id || (email ? (await findAccountIdsByEmail(supabase, [email])).get(email) : null);
+  if (!id) return null;
+
+  // Nome em public.users; e-mail na área de login (auth.users).
+  const [profile, login] = await Promise.all([
+    supabase.from("users").select("id, name").eq("id", id).is("deleted_at", null).maybeSingle(),
+    supabase.auth.admin.getUserById(id)
+  ]);
+  if (profile.error) throw new Error(profile.error.message);
+  if (!profile.data) return null;
+  return { id, name: profile.data.name as string, email: login.data?.user?.email ?? null };
 }
 
 export async function GET(request: Request) {
