@@ -30,9 +30,35 @@ export type AdminCoachingClient = {
     sessions_done: number;
     last_session_at: string | null;
   } | null;
+  today: string;
+  /** Pagou e este pagamento ainda não virou plano. */
+  unused_payment: boolean;
 };
 
+
 type Supabase = NonNullable<ReturnType<typeof createSupabaseAdminClient>>;
+
+/** Pagamento confirmado que ainda não foi usado em nenhum plano. */
+function unusedPayments(supabase: Supabase, applicationId: string) {
+  return supabase
+    .from("coaching_payments")
+    .select("id")
+    .eq("application_id", applicationId)
+    .is("client_id", null)
+    .not("paid_at", "is", null)
+    .in("status", ["paid", "active", "past_due"]);
+}
+
+/** Liga o pagamento ao plano que ele liberou. Falha aqui não desfaz a liberação. */
+async function usePayments(supabase: Supabase, applicationId: string, clientId: string) {
+  const { error } = await supabase
+    .from("coaching_payments")
+    .update({ client_id: clientId, updated_at: new Date().toISOString() })
+    .eq("application_id", applicationId)
+    .is("client_id", null)
+    .not("paid_at", "is", null);
+  if (error) logError("ADMIN COACHING", "Falha ao ligar pagamento ao plano", { client_id: clientId, error: error.message });
+}
 
 function isDate(value: unknown): value is string {
   if (typeof value !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
@@ -103,8 +129,9 @@ export async function GET(request: Request) {
     const lead = await readLead(supabase, applicationId);
     if (!lead) return jsonError("Lead não encontrado.", 404);
 
-    const [account, clientResult] = await Promise.all([
+    const [account, unused, clientResult] = await Promise.all([
       readAccount(supabase, { id: lead.user_id, email: lead.email }),
+      unusedPayments(supabase, applicationId),
       supabase
         .from("coaching_clients")
         .select("id, user_id, program_id, status, starts_on, ends_on, program:programs(title)")
@@ -114,6 +141,7 @@ export async function GET(request: Request) {
         .limit(1)
     ]);
     if (clientResult.error) throw new Error(clientResult.error.message);
+    if (unused.error) throw new Error(unused.error.message);
 
     const row = clientResult.data?.[0] as unknown as
       | {
@@ -152,7 +180,7 @@ export async function GET(request: Request) {
         last_session_at: (sessions.data?.[0]?.completed_at as string | undefined) ?? null
       };
     }
-    return jsonSuccess({ account, client } satisfies AdminCoachingClient);
+    return jsonSuccess({ account, client, today: todayInSaoPaulo(), unused_payment: Boolean(unused.data?.length) } satisfies AdminCoachingClient);
   } catch (error) {
     logError("ADMIN COACHING", "Erro ao carregar aluno", { error: error instanceof Error ? error.message : String(error) });
     return jsonError("Não foi possível carregar os dados do aluno.", 500);
@@ -209,6 +237,8 @@ export async function POST(request: Request) {
       if (error.code === "23505") return jsonError("Essa conta já tem uma consultoria ativa.", 409);
       throw new Error(error.message);
     }
+
+    await usePayments(supabase, applicationId, data.id as string);
 
     // Liga o lead e o treino à conta (o treino some junto se a conta for excluída).
     const [leadUpdate, programUpdate] = await Promise.all([
@@ -282,6 +312,10 @@ export async function PATCH(request: Request) {
 
     const { error } = await supabase.from("coaching_clients").update(patch).eq("id", id);
     if (error) throw new Error(error.message);
+    // Prorrogou o plano: o pagamento da renovação foi usado.
+    if (current.application_id && typeof patch.ends_on === "string" && patch.ends_on > (current.ends_on as string)) {
+      await usePayments(supabase, current.application_id as string, id);
+    }
 
     await recordAdminAuditLog({
       adminId: admin.user?.id ?? "unknown-admin",

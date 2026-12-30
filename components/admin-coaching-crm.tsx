@@ -7,6 +7,7 @@ import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { ProtocolSummary } from "@/app/api/admin/coaching/protocols/route";
 import type { AdminCoachingApplication } from "@/app/api/admin/coaching/route";
+import { AdminCoachingPaymentBlock } from "@/components/admin-coaching-payment";
 import { AdminCoachingStudent } from "@/components/admin-coaching-student";
 import { fetchWithAuth } from "@/lib/authenticated-fetch";
 import { parseJsonResponse } from "@/lib/api";
@@ -118,6 +119,17 @@ function alertAction(student: CoachingStudentRow, alert: StudentAlert): { label:
     case "workout_expired":
     case "workout_ending":
       return { label: "Trocar treino" };
+    case "renewed":
+      return { label: "Atualizar plano" };
+    case "charging_after_end":
+    case "refunded":
+    case "payment_stopped":
+      return { label: "Ver pagamento" };
+    case "payment_failed":
+      return {
+        label: "Avisar no WhatsApp",
+        whatsapp: `Oi ${name}, aqui é o Renato! A cobrança da consultoria deste mês não passou no seu cartão. Pode conferir o limite ou se o cartão ainda vale? Se precisar trocar o cartão, me avisa por aqui.`
+      };
     case "plan_expired":
       return {
         label: "Falar de renovação",
@@ -316,7 +328,7 @@ export function AdminCoachingCrm() {
         {tab === "alunos" ? (
           <StudentsOverview
             students={showEnded ? ended : current}
-            attention={showEnded ? [] : studentsNeedingAttention(current, data.today)}
+            attention={showEnded ? [] : studentsNeedingAttention(students, data.today)}
             today={data.today}
             currentCount={current.length}
             endedCount={ended.length}
@@ -588,6 +600,8 @@ function LeadDetail({
   const [message, setMessage] = useState<string | null>(null);
   // Para lead, a parte de treino só abre em "Tornar aluno".
   const [showTraining, setShowTraining] = useState(isStudent);
+  // Pagou agora: o bloco do treino recarrega para já sugerir os 3 meses.
+  const [paymentVersion, setPaymentVersion] = useState(0);
   const panelRef = useRef<HTMLElement>(null);
 
   useEffect(() => {
@@ -709,7 +723,9 @@ function LeadDetail({
         </div>
       ) : null}
 
-      {showTraining ? <LeadProtocols applicationId={lead.id} onChanged={onChanged} /> : null}
+      <AdminCoachingPaymentBlock applicationId={lead.id} firstName={firstName(lead.name)} whatsapp={lead.whatsapp} onChanged={() => { setPaymentVersion((v) => v + 1); onChanged(); }} />
+
+      {showTraining || isStudent ? <LeadProtocols key={paymentVersion} applicationId={lead.id} onChanged={onChanged} /> : null}
 
       <label className="block space-y-1.5 text-[12.5px] text-white/65">
         <span>Etapa</span>

@@ -7,6 +7,7 @@ import { notifyAccountEvent } from "@/lib/notify-user";
 import { pagamentoFalhouText } from "@/lib/notification-copy";
 import { queuePremiumCanceledEmail, queuePremiumWelcomeEmail } from "@/lib/strategic-emails";
 import { PIX_ANNUAL_DAYS } from "@/lib/premium-pricing";
+import { handleCoachingStripeEvent } from "@/lib/coaching-payments";
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 
@@ -711,6 +712,20 @@ export async function POST(request: NextRequest) {
   }
 
   logInfo("STRIPE_WEBHOOK", `Evento recebido: ${event.type}`, { event_id: event.id });
+
+  // Consultoria: caminho próprio, que nunca libera Premium.
+  try {
+    if (await handleCoachingStripeEvent(getServiceRoleClient(), event)) {
+      return NextResponse.json({ received: true }, { status: 200 });
+    }
+  } catch (error) {
+    logError("STRIPE_WEBHOOK", "Erro ao processar pagamento da consultoria (reenvio pedido)", {
+      event_type: event.type,
+      event_id: event.id,
+      error: error instanceof Error ? error.message : String(error),
+    });
+    return NextResponse.json({ error: "Retry" }, { status: 500 });
+  }
 
   try {
     switch (event.type) {

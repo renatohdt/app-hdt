@@ -1,6 +1,7 @@
 import { requireAuthenticatedUser } from "@/lib/server-auth";
 import { jsonError, jsonSuccess } from "@/lib/server-response";
 import { createSupabaseAdminClient } from "@/lib/supabase-admin";
+import { listRunningCoachingSubscriptions } from "@/lib/coaching-payments";
 import { stripe } from "@/lib/stripe";
 import { logError, logInfo } from "@/lib/server-logger";
 
@@ -38,8 +39,19 @@ export async function DELETE(request: Request) {
     return jsonError("Não foi possível excluir sua conta agora. Tente novamente em instantes.", 500);
   }
 
-  for (const row of stripeSubs ?? []) {
-    const subscriptionId = row.stripe_subscription_id as string;
+  // Consultoria em 3x: também para de cobrar.
+  let coachingSubs: string[];
+  try {
+    coachingSubs = await listRunningCoachingSubscriptions(supabase, auth.user.id);
+  } catch (coachingError) {
+    logError("ACCOUNT_DELETE", "Erro ao buscar cobranças da consultoria antes de excluir", {
+      user_id: auth.user.id,
+      error: coachingError instanceof Error ? coachingError.message : String(coachingError)
+    });
+    return jsonError("Não foi possível excluir sua conta agora. Tente novamente em instantes.", 500);
+  }
+
+  for (const subscriptionId of [...(stripeSubs ?? []).map((row) => row.stripe_subscription_id as string), ...coachingSubs]) {
     try {
       await stripe.subscriptions.cancel(subscriptionId);
       logInfo("ACCOUNT_DELETE", "Assinatura Stripe cancelada na exclusão de conta", { user_id: auth.user.id });

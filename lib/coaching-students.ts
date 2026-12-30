@@ -10,6 +10,16 @@ export const IDLE_DAYS = 7;
 
 export type StudentPhase = "no_workout" | "scheduled" | "active" | "expired" | "ended";
 
+/** Último pagamento confirmado pelo Stripe. null = combinado por fora do app. */
+export type StudentPayment = {
+  status: string;
+  paid: number;
+  total: number;
+  /** Pagou e ainda não virou plano (novo ou renovação). */
+  unused: boolean;
+  stopped_by_admin: boolean;
+};
+
 /** Dados de um aluno (ou ex-aluno), já resumidos pelo servidor. */
 export type CoachingStudentRow = {
   application_id: string;
@@ -22,9 +32,17 @@ export type CoachingStudentRow = {
   /** Dias (AAAA-MM-DD, São Paulo) do último treino feito, do Renato ou do app. */
   last_training_day: string | null;
   trainings_last_7_days: number;
+  payment: StudentPayment | null;
 };
 
-export type StudentAlertKind = "no_workout" | "plan_expired" | "plan_ending" | "workout_expired" | "workout_ending" | "idle";
+export type StudentAlertKind =
+  | "no_workout"
+  | "renewed"
+  | "payment_failed"
+  | "charging_after_end"
+  | "refunded"
+  | "payment_stopped"
+  | "plan_expired" | "plan_ending" | "workout_expired" | "workout_ending" | "idle";
 
 export type StudentAlert = { kind: StudentAlertKind; text: string };
 
@@ -36,18 +54,43 @@ function inDays(days: number): string {
   return days === 0 ? "hoje" : days === 1 ? "amanhã" : `em ${days} dias`;
 }
 
+/** Só o que diz respeito ao dinheiro. */
+function paymentAlerts(payment: StudentPayment | null): StudentAlert[] {
+  if (!payment) return [];
+  if (payment.status === "past_due") {
+    return [{ kind: "payment_failed", text: `A ${payment.paid + 1}ª cobrança de ${payment.total} falhou` }];
+  }
+  if (payment.status === "refunded") return [{ kind: "refunded", text: "O pagamento foi devolvido" }];
+  if (payment.status === "canceled" && !payment.stopped_by_admin) {
+    return [{ kind: "payment_stopped", text: `As cobranças pararam em ${payment.paid} de ${payment.total}` }];
+  }
+  return [];
+}
+
 /** Tudo que precisa de atenção neste aluno, do mais urgente para o menos. */
 export function studentAlerts(student: CoachingStudentRow, today: string): StudentAlert[] {
-  if (student.phase === "ended") return [];
-  if (student.phase === "no_workout") return [{ kind: "no_workout", text: "Está sem treino liberado" }];
+  const payment = student.payment;
+  // Pagamento que ainda vale e não foi usado em nenhum plano.
+  const paidAhead = Boolean(payment?.unused && ["paid", "active", "past_due"].includes(payment.status));
+  if (student.phase === "ended") {
+    if (paidAhead) return [{ kind: "renewed", text: "Pagou a renovação. Falta criar o novo plano" }];
+    return payment?.status === "active" || payment?.status === "past_due"
+      ? [{ kind: "charging_after_end", text: "Consultoria encerrada, mas as cobranças continuam" }]
+      : [];
+  }
 
-  const alerts: StudentAlert[] = [];
+  const alerts = paymentAlerts(payment);
+  if (student.phase === "no_workout") {
+    return [{ kind: "no_workout", text: paidAhead ? "Pagou. Falta montar o treino" : "Está sem treino liberado" }, ...alerts];
+  }
+  if (paidAhead) alerts.push({ kind: "renewed", text: "Pagou a renovação. Falta atualizar o plano" });
   if (student.phase === "expired" && student.plan_ends_on) {
+    if (paidAhead) return alerts;
     // Plano vencido: treino e frequência deixam de importar até renovar.
     const days = daysBetween(student.plan_ends_on, today);
-    return [{ kind: "plan_expired", text: days === 1 ? "O plano terminou ontem" : `O plano terminou há ${days} dias` }];
+    return [...alerts, { kind: "plan_expired", text: days === 1 ? "O plano terminou ontem" : `O plano terminou há ${days} dias` }];
   }
-  if (student.plan_ends_on) {
+  if (student.plan_ends_on && !paidAhead) {
     const left = daysBetween(today, student.plan_ends_on);
     if (left <= PLAN_WARNING_DAYS) alerts.push({ kind: "plan_ending", text: `O plano termina ${inDays(left)}` });
   }
@@ -67,7 +110,14 @@ export function studentAlerts(student: CoachingStudentRow, today: string): Stude
   return alerts;
 }
 
-const PRIORITY: StudentAlertKind[] = ["no_workout", "plan_expired", "workout_expired", "plan_ending", "workout_ending", "idle"];
+const PRIORITY: StudentAlertKind[] = [
+  "no_workout",
+  "renewed",
+  "payment_failed",
+  "charging_after_end",
+  "refunded",
+  "payment_stopped",
+  "plan_expired", "workout_expired", "plan_ending", "workout_ending", "idle"];
 
 /** Alunos com pendência, na ordem de urgência. */
 export function studentsNeedingAttention(students: CoachingStudentRow[], today: string) {

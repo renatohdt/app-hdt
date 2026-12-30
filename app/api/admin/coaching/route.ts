@@ -1,6 +1,6 @@
 import { COACHING_STATUSES, type CoachingStatus } from "@/lib/coaching";
 import { todayInSaoPaulo } from "@/lib/coaching-client-store";
-import { daysBetween, type CoachingStudentRow, type StudentPhase } from "@/lib/coaching-students";
+import { daysBetween, type CoachingStudentRow, type StudentPayment, type StudentPhase } from "@/lib/coaching-students";
 import { findAccountIdsByEmail } from "@/lib/coaching-accounts";
 import { requireAdminUser } from "@/lib/server-auth";
 import { logError, logInfo } from "@/lib/server-logger";
@@ -132,6 +132,26 @@ async function listStudents(
   applications: { id: string; user_id: string | null; name: string; whatsapp: string; status: CoachingStatus }[],
   today: string
 ): Promise<CoachingStudentRow[]> {
+  const paymentsResult = await supabase
+    .from("coaching_payments")
+    .select("application_id, client_id, status, installments_paid, installments_total, stopped_by_admin")
+    .not("paid_at", "is", null)
+    .order("created_at", { ascending: false })
+    .limit(1000);
+  if (paymentsResult.error) throw new Error(paymentsResult.error.message);
+  // Só o pagamento mais recente de cada pessoa.
+  const paymentByApplication = new Map<string, StudentPayment>();
+  for (const row of paymentsResult.data ?? []) {
+    if (!row.application_id || paymentByApplication.has(row.application_id)) continue;
+    paymentByApplication.set(row.application_id, {
+      status: row.status,
+      paid: row.installments_paid,
+      total: row.installments_total,
+      unused: !row.client_id,
+      stopped_by_admin: row.stopped_by_admin
+    });
+  }
+
   const { data, error } = await supabase
     .from("coaching_clients")
     .select("application_id, user_id, program_id, status, starts_on, ends_on, program:programs(ends_on)")
@@ -180,7 +200,8 @@ async function listStudents(
           plan_ends_on: client?.ends_on ?? null,
           workout_ends_on: client?.program?.ends_on ?? null,
           last_training_day: days[0] ?? null,
-          trainings_last_7_days: days.filter((day) => daysBetween(day, today) < 7).length
+          trainings_last_7_days: days.filter((day) => daysBetween(day, today) < 7).length,
+          payment: paymentByApplication.get(application.id) ?? null
         };
       })
   );

@@ -6,6 +6,7 @@ import type { AdminCoachingClient } from "@/app/api/admin/coaching/clients/route
 import type { ProtocolSummary } from "@/app/api/admin/coaching/protocols/route";
 import { parseJsonResponse } from "@/lib/api";
 import { fetchWithAuth } from "@/lib/authenticated-fetch";
+import { addMonthsToDay, COACHING_MONTHS } from "@/lib/coaching-pricing";
 
 // Painel "Aluno no app" do lead: libera o treino, troca treino e datas, encerra.
 
@@ -61,8 +62,10 @@ export function AdminCoachingStudent({
       const next = await call<AdminCoachingClient>(`/api/admin/coaching/clients?application_id=${applicationId}`);
       setData(next);
       setProgramId(next.client?.program_id ?? "");
-      setStartsOn(next.client?.starts_on ?? "");
-      setEndsOn(next.client?.ends_on ?? "");
+      // Pagou e ainda não tem plano: já sugere 3 meses a partir de hoje.
+      const suggest = !next.client && next.unused_payment;
+      setStartsOn(next.client?.starts_on ?? (suggest ? next.today : ""));
+      setEndsOn(next.client?.ends_on ?? (suggest ? addMonthsToDay(next.today, COACHING_MONTHS) : ""));
     } catch (e) {
       setMessage({ text: e instanceof Error ? e.message : "Não foi possível carregar.", error: true });
     }
@@ -79,6 +82,12 @@ export function AdminCoachingStudent({
   const editable = creating || client?.phase === "active" || client?.phase === "scheduled";
   const unchanged =
     !creating && client !== null && programId === (client.program_id ?? "") && startsOn === client.starts_on && endsOn === client.ends_on;
+
+  /** Plano novo já pago: o fim acompanha o início (3 meses). Dá para mudar à mão. */
+  function changeStart(value: string) {
+    setStartsOn(value);
+    if (creating && data?.unused_payment && value) setEndsOn(addMonthsToDay(value, COACHING_MONTHS));
+  }
 
   async function submit() {
     setSaving(true);
@@ -187,7 +196,7 @@ export function AdminCoachingStudent({
               </label>
               <label className="space-y-1 text-xs text-white/60">
                 <span>Início do plano</span>
-                <input type="date" value={startsOn} onChange={(e) => setStartsOn(e.target.value)} className={clsx(field, "[color-scheme:dark]")} />
+                <input type="date" value={startsOn} onChange={(e) => changeStart(e.target.value)} className={clsx(field, "[color-scheme:dark]")} />
               </label>
               <label className="space-y-1 text-xs text-white/60">
                 <span>Fim do plano</span>
@@ -200,6 +209,16 @@ export function AdminCoachingStudent({
                 />
               </label>
             </div>
+          ) : null}
+
+          {!creating && editable && client && data.unused_payment && endsOn === client.ends_on ? (
+            <button
+              type="button"
+              onClick={() => setEndsOn(addMonthsToDay(client.ends_on, COACHING_MONTHS))}
+              className="min-h-11 w-full rounded-xl border border-primary px-4 text-sm font-bold text-primary"
+            >
+              Renovação paga: somar 3 meses ao plano
+            </button>
           ) : null}
 
           <div className="flex flex-wrap items-center gap-2">
@@ -218,8 +237,8 @@ export function AdminCoachingStudent({
                 type="button"
                 onClick={() => {
                   setRenewing(true);
-                  setStartsOn("");
-                  setEndsOn("");
+                  setStartsOn(data.unused_payment ? data.today : "");
+                  setEndsOn(data.unused_payment ? addMonthsToDay(data.today, COACHING_MONTHS) : "");
                 }}
                 className="min-h-11 rounded-xl bg-primary px-4 text-sm font-bold text-black"
               >
