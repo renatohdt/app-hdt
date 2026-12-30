@@ -135,8 +135,11 @@ export function AdminCoachingProtocol({ id }: { id: string }) {
 
   return (
     <section className="space-y-5">
-      <Link href="/admin/consultoria" className="inline-flex min-h-11 items-center gap-2 text-sm text-white/70 hover:text-white">
-        <ArrowLeft className="h-4 w-4" /> Consultoria
+      <Link
+        href={protocol.application_id ? `/admin/consultoria?ficha=${protocol.application_id}` : "/admin/consultoria"}
+        className="inline-flex min-h-11 items-center gap-2 text-sm text-white/70 hover:text-white"
+      >
+        <ArrowLeft className="h-4 w-4" /> {protocol.student ? `Voltar para ${protocol.student}` : "Consultoria"}
       </Link>
 
       <div className="flex flex-wrap items-end justify-between gap-4">

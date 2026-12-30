@@ -1,9 +1,10 @@
 "use client";
 
 import clsx from "clsx";
+import { X } from "lucide-react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { ProtocolSummary } from "@/app/api/admin/coaching/protocols/route";
 import type { AdminCoachingApplication } from "@/app/api/admin/coaching/route";
 import { AdminCoachingStudent } from "@/components/admin-coaching-student";
@@ -19,17 +20,50 @@ import {
   type CoachingStatus,
   type CoachingTemperature
 } from "@/lib/coaching";
+import {
+  studentSituation,
+  studentsNeedingAttention,
+  type CoachingStudentRow,
+  type StudentAlert,
+  type StudentSituation
+} from "@/lib/coaching-students";
 
-// CRM da consultoria: leads em colunas por etapa, nota automática
-// (Quente/Morno/Frio), selo Premium, treinos no app, WhatsApp com mensagem
-// pronta, anotações e abrir/fechar inscrições.
+// Consultoria no admin, em duas abas:
+//   Alunos = "Precisa de você" + lista com plano, treino e frequência
+//   Leads  = aplicações, com filtro por etapa
+// A ficha abre ao lado da lista (no celular, por cima).
 
-type Payload = { open: boolean; applications: AdminCoachingApplication[] };
+type Payload = { open: boolean; today: string; applications: AdminCoachingApplication[]; students: CoachingStudentRow[] };
+type Tab = "alunos" | "leads";
+type LeadFilter = "todos" | "nova" | "em_conversa" | "aprovada" | "perdida";
 
-const TEMP_STYLE: Record<CoachingTemperature, string> = {
-  quente: "border-emerald-400/40 bg-emerald-400/15 text-emerald-300",
-  morno: "border-amber-400/40 bg-amber-400/15 text-amber-300",
-  frio: "border-sky-400/30 bg-sky-400/10 text-sky-300"
+const TEMP_TEXT: Record<CoachingTemperature, string> = {
+  quente: "text-emerald-300",
+  morno: "text-amber-300",
+  frio: "text-sky-300"
+};
+
+const SITUATION_TEXT: Record<StudentSituation["tone"], string> = {
+  ok: "text-emerald-300",
+  warn: "text-amber-300",
+  bad: "text-red-300",
+  muted: "text-white/65"
+};
+
+const LEAD_FILTERS: { value: LeadFilter; label: string }[] = [
+  { value: "todos", label: "Todos" },
+  { value: "nova", label: "Novos" },
+  { value: "em_conversa", label: "Em conversa" },
+  { value: "aprovada", label: "Falta pagar" },
+  { value: "perdida", label: "Perdidos" }
+];
+
+const STAGE_SHORT: Record<CoachingStatus, string> = {
+  nova: "Novo",
+  em_conversa: "Em conversa",
+  aprovada: "Falta pagar",
+  aluno: "Aluno",
+  perdida: "Perdido"
 };
 
 const PREMIUM_SOURCE_LABELS: Record<string, string> = {
@@ -50,6 +84,13 @@ function formatDate(iso: string | null) {
   return new Date(iso).toLocaleDateString("pt-BR", { day: "2-digit", month: "2-digit" });
 }
 
+/** "2027-03-12" → "12/03/27". Sem fuso: é só a data. */
+function formatDay(day: string | null) {
+  if (!day) return "—";
+  const [year, month, date] = day.split("-");
+  return `${date}/${month}/${year.slice(2)}`;
+}
+
 function formatPhone(digits: string) {
   return digits.length === 11
     ? `(${digits.slice(0, 2)}) ${digits.slice(2, 7)}-${digits.slice(7)}`
@@ -64,12 +105,51 @@ function premiumMessage(lead: AdminCoachingApplication) {
   return `Oi ${firstName(lead.name)}, aqui é o Renato! Li suas respostas com atenção. Neste momento, acho que o melhor caminho pra você é começar pelo Premium do Hora do Treino: o treino é montado com o meu método e evolui com você. Quer que eu te mande como funciona?`;
 }
 
+/** Botão certo para cada pendência: resolver na ficha ou chamar no WhatsApp. */
+function alertAction(student: CoachingStudentRow, alert: StudentAlert): { label: string; whatsapp?: string } {
+  const name = firstName(student.name);
+  switch (alert.kind) {
+    case "no_workout":
+      return { label: "Montar treino" };
+    case "workout_expired":
+    case "workout_ending":
+      return { label: "Trocar treino" };
+    case "plan_expired":
+      return {
+        label: "Falar de renovação",
+        whatsapp: `Oi ${name}, aqui é o Renato! Seu plano da consultoria terminou. Vamos continuar juntos?`
+      };
+    case "plan_ending":
+      return {
+        label: "Falar de renovação",
+        whatsapp: `Oi ${name}, aqui é o Renato! Seu plano da consultoria está terminando. Quer renovar para não perder a vaga?`
+      };
+    case "idle":
+      return {
+        label: "Chamar no WhatsApp",
+        whatsapp: `Oi ${name}, aqui é o Renato! Vi que faz uns dias que você não treina. Está tudo bem? Quer que eu ajuste alguma coisa no treino?`
+      };
+  }
+}
+
+const chipClass = (active: boolean) =>
+  clsx(
+    "min-h-10 shrink-0 rounded-full border px-4 text-[13.5px]",
+    active ? "border-primary bg-primary/15 font-semibold text-white" : "border-white/20 text-white/80 hover:text-white"
+  );
+const th = "px-4 py-2.5 text-left text-[12.5px] font-semibold text-white/65";
+const td = "px-4 py-3 text-sm text-white";
+const outlineButton =
+  "flex min-h-11 items-center justify-center rounded-xl border border-white/20 px-3 text-sm font-semibold text-white hover:bg-white/[0.05]";
+
 export function AdminCoachingCrm() {
   const [data, setData] = useState<Payload | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [tab, setTab] = useState<Tab | null>(null);
   const [selectedId, setSelectedId] = useState<string | null>(null);
-  const [tempFilter, setTempFilter] = useState<CoachingTemperature | "todos">("todos");
+  const [showEnded, setShowEnded] = useState(false);
+  const [leadFilter, setLeadFilter] = useState<LeadFilter>("todos");
   const [savingOpen, setSavingOpen] = useState(false);
 
   const load = useCallback(async () => {
@@ -80,16 +160,44 @@ export function AdminCoachingCrm() {
       const result = await parseJsonResponse<{ success: boolean; data?: Payload; error?: string }>(response);
       if (!response.ok || !result.data) throw new Error(result.error ?? "Erro ao carregar.");
       setData(result.data);
+      return result.data;
     } catch (e) {
       setError(e instanceof Error ? e.message : "Erro ao carregar.");
+      return null;
     } finally {
       setLoading(false);
     }
   }, []);
 
+  // Ao voltar da montagem do treino (?ficha=...), reabre a mesma ficha.
   useEffect(() => {
-    load();
+    let active = true;
+    void load().then((payload) => {
+      if (!active || !payload) return;
+      const requested = new URLSearchParams(window.location.search).get("ficha");
+      const isStudent = payload.students.some((s) => s.application_id === requested);
+      if (requested && (isStudent || payload.applications.some((a) => a.id === requested))) {
+        setSelectedId(requested);
+        setTab(isStudent ? "alunos" : "leads");
+        if (payload.students.find((s) => s.application_id === requested)?.phase === "ended") setShowEnded(true);
+      } else {
+        setTab(payload.students.some((s) => s.phase !== "ended") ? "alunos" : "leads");
+      }
+    });
+    return () => {
+      active = false;
+    };
   }, [load]);
+
+  function select(id: string | null) {
+    setSelectedId(id);
+    window.history.replaceState(window.history.state, "", id ? `?ficha=${id}` : window.location.pathname);
+  }
+
+  function changeTab(next: Tab) {
+    setTab(next);
+    select(null);
+  }
 
   async function patch(body: Record<string, unknown>) {
     const response = await fetchWithAuth("/api/admin/coaching", {
@@ -102,11 +210,23 @@ export function AdminCoachingCrm() {
     return result.data ?? {};
   }
 
+  /** Recarrega sem piscar a tela; se o lead virou aluno, acompanha para a outra aba. */
+  async function refresh() {
+    const payload = await load();
+    if (payload && selectedId) {
+      const student = payload.students.find((s) => s.application_id === selectedId);
+      setTab(student ? "alunos" : "leads");
+      if (student?.phase === "ended") setShowEnded(true);
+    }
+  }
+
   async function updateLead(id: string, body: Record<string, unknown>) {
     const saved = await patch({ id, ...body });
     setData((prev) =>
-      prev ? { ...prev, applications: prev.applications.map((a) => (a.id === id ? { ...a, ...saved } as AdminCoachingApplication : a)) } : prev
+      prev ? { ...prev, applications: prev.applications.map((a) => (a.id === id ? ({ ...a, ...saved } as AdminCoachingApplication) : a)) } : prev
     );
+    // Entrar ou sair da etapa "Alunos" muda as listas.
+    if (body.status !== undefined) await refresh();
   }
 
   async function toggleOpen() {
@@ -114,7 +234,7 @@ export function AdminCoachingCrm() {
     setSavingOpen(true);
     try {
       await patch({ applications_open: !data.open });
-      setData({ ...data, open: !data.open });
+      setData((prev) => (prev ? { ...prev, open: !data.open } : prev));
     } catch (e) {
       setError(e instanceof Error ? e.message : "Não foi possível salvar.");
     } finally {
@@ -122,154 +242,357 @@ export function AdminCoachingCrm() {
     }
   }
 
-  const filtered = useMemo(
-    () => (data?.applications ?? []).filter((a) => tempFilter === "todos" || a.temperature === tempFilter),
-    [data, tempFilter]
-  );
+  const students = useMemo(() => data?.students ?? [], [data]);
+  const leads = useMemo(() => {
+    const studentIds = new Set(students.map((s) => s.application_id));
+    // Novos primeiro e, em cada etapa, a maior nota.
+    const order: CoachingStatus[] = ["nova", "em_conversa", "aprovada", "aluno", "perdida"];
+    return (data?.applications ?? [])
+      .filter((a) => !studentIds.has(a.id))
+      .sort((a, b) => order.indexOf(a.status) - order.indexOf(b.status) || b.score - a.score);
+  }, [data, students]);
 
-  const stats = useMemo(() => {
-    const apps = data?.applications ?? [];
-    const weekAgo = Date.now() - 7 * 24 * 60 * 60 * 1000;
-    return {
-      newThisWeek: apps.filter((a) => new Date(a.created_at).getTime() >= weekAgo).length,
-      hotUntouched: apps.filter((a) => a.status === "nova" && a.temperature === "quente").length,
-      students: apps.filter((a) => a.status === "aluno").length
-    };
-  }, [data]);
-
-  const selected = data?.applications.find((a) => a.id === selectedId) ?? null;
-
-  if (loading && !data) return <p className="text-sm text-white/60">Carregando leads...</p>;
-  if (error && !data) {
+  if (loading && !data) return <p className="text-sm text-white/65">Carregando consultoria...</p>;
+  if (!data || !tab) {
     return (
       <div className="space-y-3">
-        <p className="text-sm text-red-300">{error}</p>
-        <button type="button" onClick={load} className="rounded-xl border border-white/15 px-4 py-2 text-sm text-white">
+        <p className="text-sm text-red-300">{error ?? "Não foi possível carregar."}</p>
+        <button type="button" onClick={() => void load().then((p) => p && setTab("alunos"))} className={outlineButton}>
           Tentar de novo
         </button>
       </div>
     );
   }
-  if (!data) return null;
+
+  const current = students.filter((s) => s.phase !== "ended");
+  const ended = students.filter((s) => s.phase === "ended");
+  const openLeads = leads.filter((l) => l.status !== "perdida");
+  const selected = data.applications.find((a) => a.id === selectedId) ?? null;
 
   return (
-    <div className="space-y-6">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="flex flex-wrap gap-2">
-          {(["todos", "quente", "morno", "frio"] as const).map((t) => (
-            <button
-              key={t}
-              type="button"
-              onClick={() => setTempFilter(t)}
-              className={clsx(
-                "min-h-10 rounded-full border px-4 text-[13px] font-medium",
-                tempFilter === t ? "border-primary bg-primary/15 text-white" : "border-white/12 text-white/65 hover:text-white"
-              )}
-            >
-              {t === "todos" ? "Todos" : COACHING_TEMPERATURE_LABELS[t]}
-            </button>
-          ))}
+    <div className="space-y-5">
+      <div className="flex flex-wrap items-center justify-between gap-4">
+        <div className="flex flex-wrap items-center gap-x-7 gap-y-3">
+          <h1 className="text-[28px] font-bold leading-tight text-white">Consultoria</h1>
+          <div role="group" aria-label="Alunos ou leads" className="flex gap-1 rounded-2xl bg-white/[0.06] p-1">
+            {(
+              [
+                ["alunos", "Alunos", current.length],
+                ["leads", "Leads", openLeads.length]
+              ] as const
+            ).map(([value, label, count]) => (
+              <button
+                key={value}
+                type="button"
+                aria-pressed={tab === value}
+                onClick={() => changeTab(value)}
+                className={clsx(
+                  "flex min-h-11 items-center gap-2 rounded-xl px-5 text-[15px] font-bold",
+                  tab === value ? "bg-primary text-black" : "text-white/80 hover:text-white"
+                )}
+              >
+                {label} <span className="font-semibold">{count}</span>
+              </button>
+            ))}
+          </div>
         </div>
         <div className="flex items-center gap-3">
-          <span className={clsx("rounded-full px-3 py-1.5 text-xs font-semibold", data.open ? "bg-primary/15 text-primary" : "bg-white/10 text-white/60")}>
-            {data.open ? "● Inscrições abertas" : "● Inscrições fechadas (lista de espera)"}
+          <span className={clsx("text-sm font-semibold", data.open ? "text-primary" : "text-white/65")}>
+            {data.open ? "Inscrições abertas" : "Inscrições fechadas"}
           </span>
-          <button
-            type="button"
-            onClick={toggleOpen}
-            disabled={savingOpen}
-            className="min-h-10 rounded-xl border border-white/15 px-4 text-[13px] text-white hover:bg-white/[0.04] disabled:opacity-50"
-          >
-            {data.open ? "Fechar inscrições" : "Abrir inscrições"}
+          <button type="button" onClick={toggleOpen} disabled={savingOpen} className={clsx(outlineButton, "px-4 disabled:opacity-50")}>
+            {data.open ? "Fechar" : "Abrir"}
           </button>
         </div>
       </div>
 
-      <div className="grid gap-3 sm:grid-cols-3">
-        <Stat label="Aplicações nos últimos 7 dias" value={stats.newThisWeek} />
-        <Stat label="Leads quentes sem contato" value={stats.hotUntouched} tone="text-emerald-300" />
-        <Stat label="Alunos" value={stats.students} />
-      </div>
-
       {error ? <p className="text-sm text-red-300">{error}</p> : null}
 
-      <div className="overflow-x-auto pb-2">
-        <div className="grid min-w-[1100px] grid-cols-5 gap-3">
-          {COACHING_STATUSES.map((status) => {
-            const items = filtered.filter((a) => a.status === status);
-            return (
-              <div key={status} className="flex min-h-[320px] flex-col gap-2.5 rounded-2xl border border-white/8 bg-black/20 p-3">
-                <p className="text-[13px] font-semibold text-white">
-                  {COACHING_STATUS_LABELS[status]} <span className="font-normal text-white/45">{items.length}</span>
-                </p>
-                {items.map((lead) => (
-                  <button
-                    key={lead.id}
-                    type="button"
-                    onClick={() => setSelectedId(lead.id)}
-                    className={clsx(
-                      "flex flex-col gap-1.5 rounded-xl border bg-white/[0.03] p-3 text-left transition hover:border-primary/40",
-                      selectedId === lead.id ? "border-primary/60" : "border-white/8"
-                    )}
-                  >
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="truncate text-sm font-semibold text-white">{lead.name}</span>
-                      <span className={clsx("shrink-0 rounded-full border px-2 py-0.5 text-[10px] font-bold uppercase", TEMP_STYLE[lead.temperature])}>
-                        {COACHING_TEMPERATURE_LABELS[lead.temperature]}
-                      </span>
-                    </div>
-                    <span className="text-xs text-white/60">
-                      {coachingAnswerLabel("monthly_budget", lead.answers.monthly_budget as string)} ·{" "}
-                      {coachingAnswerLabel("start_when", lead.answers.start_when as string)}
-                    </span>
-                    <div className="flex flex-wrap gap-1.5 text-[10.5px]">
-                      <span className="rounded-full bg-white/8 px-2 py-0.5 text-white/60">{lead.source === "app" ? "App" : "Site"}</span>
-                      {lead.premium?.active ? (
-                        <span className="rounded-full bg-amber-400/15 px-2 py-0.5 font-semibold text-amber-300">
-                          Premium{lead.premium.source ? ` · ${PREMIUM_SOURCE_LABELS[lead.premium.source] ?? lead.premium.source}` : ""}
+      <div className={clsx("grid items-start gap-5", selected && "xl:grid-cols-[minmax(0,1fr)_420px]")}>
+        {tab === "alunos" ? (
+          <StudentsOverview
+            students={showEnded ? ended : current}
+            attention={showEnded ? [] : studentsNeedingAttention(current, data.today)}
+            today={data.today}
+            currentCount={current.length}
+            endedCount={ended.length}
+            showEnded={showEnded}
+            onShowEnded={(value) => {
+              setShowEnded(value);
+              select(null);
+            }}
+            selectedId={selectedId}
+            compact={Boolean(selected)}
+            onSelect={select}
+          />
+        ) : (
+          <LeadsList leads={leads} filter={leadFilter} onFilter={setLeadFilter} selectedId={selectedId} compact={Boolean(selected)} onSelect={select} />
+        )}
+
+        {selected ? (
+          <LeadDetail
+            key={selected.id}
+            lead={selected}
+            isStudent={students.some((s) => s.application_id === selected.id)}
+            onClose={() => select(null)}
+            onUpdate={updateLead}
+            onChanged={() => void refresh()}
+          />
+        ) : null}
+      </div>
+    </div>
+  );
+}
+
+function StudentsOverview({
+  students,
+  attention,
+  today,
+  currentCount,
+  endedCount,
+  showEnded,
+  onShowEnded,
+  selectedId,
+  compact,
+  onSelect
+}: {
+  students: CoachingStudentRow[];
+  attention: { student: CoachingStudentRow; alerts: StudentAlert[] }[];
+  today: string;
+  currentCount: number;
+  endedCount: number;
+  showEnded: boolean;
+  onShowEnded: (value: boolean) => void;
+  selectedId: string | null;
+  /** Com a ficha aberta ao lado, a lista mostra só o essencial. */
+  compact: boolean;
+  onSelect: (id: string) => void;
+}) {
+  return (
+    <div className="min-w-0 space-y-6">
+      {attention.length ? (
+        <section aria-labelledby="precisa-de-voce" className="space-y-3">
+          <h2 id="precisa-de-voce" className="text-[17px] font-bold text-white">
+            Precisa de você
+          </h2>
+          <ul className={clsx("grid gap-2.5", !compact && "lg:grid-cols-2")}>
+            {attention.map(({ student, alerts }) => {
+              const action = alertAction(student, alerts[0]);
+              const actionClass = "flex min-h-11 shrink-0 items-center rounded-xl px-4 text-sm font-bold";
+              return (
+                <li key={student.application_id} className="flex items-center justify-between gap-3 rounded-2xl bg-white/[0.05] py-3 pl-4 pr-3">
+                  <button type="button" onClick={() => onSelect(student.application_id)} className="min-h-11 min-w-0 flex-1 text-left">
+                    <span className="block truncate text-[15px] font-bold text-white">{student.name}</span>
+                    <span className="block text-[13.5px] text-amber-300">{alerts.map((a) => a.text).join(". ")}</span>
+                  </button>
+                  {action.whatsapp ? (
+                    <a
+                      href={buildWhatsappLink(student.whatsapp, action.whatsapp)}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className={clsx(actionClass, "border border-primary text-primary hover:bg-primary/10")}
+                    >
+                      {action.label}
+                    </a>
+                  ) : (
+                    <button type="button" onClick={() => onSelect(student.application_id)} className={clsx(actionClass, "bg-primary text-black")}>
+                      {action.label}
+                    </button>
+                  )}
+                </li>
+              );
+            })}
+          </ul>
+        </section>
+      ) : null}
+
+      <section aria-labelledby="todos-alunos" className="space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <h2 id="todos-alunos" className="text-[17px] font-bold text-white">
+            {showEnded ? "Alunos encerrados" : "Todos os alunos"}
+          </h2>
+          <div role="group" aria-label="Filtro de alunos" className="flex gap-1.5">
+            <button type="button" aria-pressed={!showEnded} onClick={() => onShowEnded(false)} className={chipClass(!showEnded)}>
+              Ativos {currentCount}
+            </button>
+            <button type="button" aria-pressed={showEnded} onClick={() => onShowEnded(true)} className={chipClass(showEnded)}>
+              Encerrados {endedCount}
+            </button>
+          </div>
+        </div>
+        {students.length ? (
+          <div className="overflow-x-auto rounded-2xl bg-white/[0.035]">
+            <table className="w-full border-collapse">
+              <thead>
+                <tr className="border-b border-white/15">
+                  <th scope="col" className={th}>Aluno</th>
+                  <th scope="col" className={th}>Situação</th>
+                  {!compact ? <th scope="col" className={th}>Últimos 7 dias</th> : null}
+                  <th scope="col" className={th}>Último treino</th>
+                  {!compact ? (
+                    <>
+                      <th scope="col" className={th}>Treino vale até</th>
+                      <th scope="col" className={th}>Plano vale até</th>
+                    </>
+                  ) : null}
+                </tr>
+              </thead>
+              <tbody>
+                {students.map((student) => {
+                  const situation = studentSituation(student, today);
+                  return (
+                    <tr
+                      key={student.application_id}
+                      onClick={() => onSelect(student.application_id)}
+                      className={clsx(
+                        "cursor-pointer border-b border-white/[0.08] last:border-b-0",
+                        selectedId === student.application_id ? "bg-primary/15" : "hover:bg-white/[0.04]"
+                      )}
+                    >
+                      <th scope="row" className="p-0 text-left">
+                        <button type="button" className="min-h-12 w-full px-4 text-left text-sm font-bold text-white">
+                          {student.name}
+                        </button>
+                      </th>
+                      <td className={clsx(td, "whitespace-nowrap font-semibold", SITUATION_TEXT[situation.tone])}>{situation.label}</td>
+                      {!compact ? (
+                        <td className={td}>{student.trainings_last_7_days === 1 ? "1 treino" : `${student.trainings_last_7_days} treinos`}</td>
+                      ) : null}
+                      <td className={clsx(td, "whitespace-nowrap")}>
+                        {student.last_training_day ? (student.last_training_day === today ? "Hoje" : formatDay(student.last_training_day)) : "Nenhum"}
+                      </td>
+                      {!compact ? (
+                        <>
+                          <td className={td}>{formatDay(student.workout_ends_on)}</td>
+                          <td className={td}>{formatDay(student.plan_ends_on)}</td>
+                        </>
+                      ) : null}
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        ) : (
+          <p className="rounded-2xl bg-white/[0.035] p-5 text-sm text-white/70">
+            {showEnded
+              ? "Nenhuma consultoria encerrada."
+              : "Nenhum aluno ainda. Abra um lead, monte o treino e libere no app: ele aparece aqui."}
+          </p>
+        )}
+      </section>
+    </div>
+  );
+}
+
+function LeadsList({
+  leads,
+  filter,
+  onFilter,
+  selectedId,
+  compact,
+  onSelect
+}: {
+  leads: AdminCoachingApplication[];
+  filter: LeadFilter;
+  onFilter: (filter: LeadFilter) => void;
+  selectedId: string | null;
+  compact: boolean;
+  onSelect: (id: string) => void;
+}) {
+  // "Todos" não inclui os perdidos, para a lista mostrar só quem ainda pode fechar.
+  const matches = (lead: AdminCoachingApplication, value: LeadFilter) =>
+    value === "todos" ? lead.status !== "perdida" : lead.status === value;
+  const visible = leads.filter((lead) => matches(lead, filter));
+
+  return (
+    <div className="min-w-0 space-y-3.5">
+      <div role="group" aria-label="Etapa" className="flex gap-1.5 overflow-x-auto pb-1">
+        {LEAD_FILTERS.map((option) => (
+          <button key={option.value} type="button" aria-pressed={filter === option.value} onClick={() => onFilter(option.value)} className={chipClass(filter === option.value)}>
+            {option.label} {leads.filter((lead) => matches(lead, option.value)).length}
+          </button>
+        ))}
+      </div>
+      {visible.length ? (
+        <div className="overflow-x-auto rounded-2xl bg-white/[0.035]">
+          <table className="w-full border-collapse">
+            <thead>
+              <tr className="border-b border-white/15">
+                <th scope="col" className={th}>Lead</th>
+                <th scope="col" className={th}>Nota</th>
+                <th scope="col" className={th}>Orçamento por mês</th>
+                {!compact ? <th scope="col" className={th}>Quer começar</th> : null}
+                <th scope="col" className={th}>Etapa</th>
+                {!compact ? <th scope="col" className={th}>Chegou</th> : null}
+              </tr>
+            </thead>
+            <tbody>
+              {visible.map((lead) => (
+                <tr
+                  key={lead.id}
+                  onClick={() => onSelect(lead.id)}
+                  className={clsx(
+                    "cursor-pointer border-b border-white/[0.08] last:border-b-0",
+                    selectedId === lead.id ? "bg-primary/15" : "hover:bg-white/[0.04]"
+                  )}
+                >
+                  <th scope="row" className="p-0 text-left">
+                    <button type="button" className="min-h-12 w-full px-4 py-1.5 text-left text-sm font-bold text-white">
+                      {lead.name}
+                      {lead.premium?.active || lead.answers.waitlist ? (
+                        <span className="block text-xs font-semibold text-amber-300">
+                          {[lead.premium?.active ? "Já é Premium" : null, lead.answers.waitlist ? "Lista de espera" : null].filter(Boolean).join(", ")}
                         </span>
                       ) : null}
-                      {lead.total_workouts !== null ? (
-                        <span className="rounded-full bg-white/8 px-2 py-0.5 text-white/60">{lead.total_workouts} treinos</span>
-                      ) : null}
-                      {lead.answers.waitlist ? <span className="rounded-full bg-white/8 px-2 py-0.5 text-white/60">Lista de espera</span> : null}
-                    </div>
-                    <span className="text-[11px] text-white/40">{formatDate(lead.created_at)}</span>
-                  </button>
-                ))}
-              </div>
-            );
-          })}
+                    </button>
+                  </th>
+                  <td className={clsx(td, "font-semibold", TEMP_TEXT[lead.temperature])}>{COACHING_TEMPERATURE_LABELS[lead.temperature]}</td>
+                  <td className={td}>{coachingAnswerLabel("monthly_budget", lead.answers.monthly_budget as string)}</td>
+                  {!compact ? <td className={td}>{coachingAnswerLabel("start_when", lead.answers.start_when as string)}</td> : null}
+                  <td className={clsx(td, "whitespace-nowrap")}>{STAGE_SHORT[lead.status]}</td>
+                  {!compact ? <td className={td}>{formatDate(lead.created_at)}</td> : null}
+                </tr>
+              ))}
+            </tbody>
+          </table>
         </div>
-      </div>
-
-      {selected ? <LeadDetail key={selected.id} lead={selected} onClose={() => setSelectedId(null)} onUpdate={updateLead} /> : null}
+      ) : (
+        <p className="rounded-2xl bg-white/[0.035] p-5 text-sm text-white/70">Nenhum lead nesta etapa.</p>
+      )}
     </div>
   );
 }
 
-function Stat({ label, value, tone }: { label: string; value: number; tone?: string }) {
-  return (
-    <div className="rounded-2xl border border-white/8 bg-white/[0.03] p-4">
-      <p className="text-xs text-white/55">{label}</p>
-      <p className={clsx("mt-1 text-2xl font-bold text-white", tone)}>{value}</p>
-    </div>
-  );
-}
-
+/** Ficha do lead ou aluno: ao lado da lista no computador, por cima dela no celular. */
 function LeadDetail({
   lead,
+  isStudent,
   onClose,
-  onUpdate
+  onUpdate,
+  onChanged
 }: {
   lead: AdminCoachingApplication;
+  isStudent: boolean;
   onClose: () => void;
   onUpdate: (id: string, body: Record<string, unknown>) => Promise<void>;
+  onChanged: () => void;
 }) {
   const [notes, setNotes] = useState(lead.admin_notes ?? "");
   const [lostReason, setLostReason] = useState(lead.lost_reason ?? "");
   const [saving, setSaving] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
+  // Para lead, a parte de treino só abre em "Tornar aluno".
+  const [showTraining, setShowTraining] = useState(isStudent);
+  const panelRef = useRef<HTMLElement>(null);
+
+  useEffect(() => {
+    if (isStudent) setShowTraining(true);
+  }, [isStudent]);
+
+  useEffect(() => {
+    panelRef.current?.focus({ preventScroll: true });
+  }, []);
 
   async function save(body: Record<string, unknown>) {
     setSaving(true);
@@ -298,127 +621,132 @@ function LeadDetail({
     }))
   ];
 
+  const answers = (
+    <dl className="space-y-3">
+      {answerRows.map((row) => (
+        <div key={row.label}>
+          <dt className="text-[12.5px] text-white/65">{row.label}</dt>
+          <dd className="text-sm text-white">{row.value}</dd>
+        </div>
+      ))}
+    </dl>
+  );
+  const field = "min-h-11 w-full rounded-xl border border-white/20 bg-[#0b0b0b] px-3 text-sm text-white focus:border-primary/60 focus:outline-none";
+
   return (
-    <div className="rounded-[24px] border border-primary/25 bg-white/[0.03] p-5">
-      <div className="flex flex-wrap items-start justify-between gap-3">
-        <div>
-          <h3 className="text-xl font-semibold text-white">{lead.name}</h3>
-          <p className="mt-1 text-sm text-white/60">
+    <section
+      ref={panelRef}
+      tabIndex={-1}
+      aria-label={`Ficha de ${lead.name}`}
+      className="fixed inset-0 z-50 space-y-4 overflow-y-auto bg-[#0b0d0b] p-5 focus:outline-none xl:sticky xl:inset-auto xl:top-6 xl:z-auto xl:max-h-[calc(100vh-3rem)] xl:rounded-[22px] xl:bg-white/[0.05]"
+    >
+      <div className="flex items-start justify-between gap-3">
+        <div className="min-w-0">
+          <h2 className="text-[21px] font-bold leading-tight text-white">{lead.name}</h2>
+          <p className="mt-1 text-[13.5px] text-white/70">
             {formatPhone(lead.whatsapp)}
-            {lead.email ? ` · ${lead.email}` : ""}
-            {lead.best_contact_time ? ` · prefere ${lead.best_contact_time}` : ""}
+            {lead.best_contact_time ? `, prefere ${lead.best_contact_time}` : ""}
           </p>
-          <p className="mt-1 text-xs text-white/45">
-            Nota {lead.score}/100 · aplicou em {formatDate(lead.created_at)}
-            {lead.contacted_at ? ` · contatado em ${formatDate(lead.contacted_at)}` : ""}
-            {lead.last_workout_at ? ` · último treino ${formatDate(lead.last_workout_at)}` : ""}
+          {lead.email ? <p className="break-words text-[13.5px] text-white/70">{lead.email}</p> : null}
+          <p className="mt-1 text-[12.5px] text-white/65">
+            {[
+              `Chegou em ${formatDate(lead.created_at)} pelo ${lead.source === "app" ? "app" : "site"}`,
+              `nota ${lead.score}`,
+              lead.total_workouts !== null ? (lead.total_workouts === 1 ? "1 treino no app" : `${lead.total_workouts} treinos no app`) : null,
+              lead.premium?.active
+                ? `Premium${lead.premium.source ? ` (${PREMIUM_SOURCE_LABELS[lead.premium.source] ?? lead.premium.source})` : ""}`
+                : null
+            ]
+              .filter(Boolean)
+              .join(", ")}
           </p>
         </div>
-        <button type="button" onClick={onClose} className="min-h-10 rounded-xl border border-white/12 px-3 text-sm text-white/70">
-          Fechar
+        <button type="button" onClick={onClose} aria-label="Fechar ficha" className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-white/[0.08] text-white hover:bg-white/[0.14]">
+          <X className="h-5 w-5" />
         </button>
       </div>
 
-      <div className="mt-4 flex flex-wrap gap-2">
-        <a
-          href={buildWhatsappLink(lead.whatsapp, contactMessage(lead))}
-          target="_blank"
-          rel="noopener noreferrer"
-          onClick={() => {
-            if (lead.status === "nova") save({ status: "em_conversa" });
-            else save({ mark_contacted: true });
-          }}
-          className="inline-flex min-h-11 items-center rounded-xl bg-[#25D366] px-4 text-sm font-bold text-[#05200f]"
-        >
-          Chamar no WhatsApp
-        </a>
-        <a
-          href={buildWhatsappLink(lead.whatsapp, premiumMessage(lead))}
-          target="_blank"
-          rel="noopener noreferrer"
-          className="inline-flex min-h-11 items-center rounded-xl border border-amber-400/40 px-4 text-sm font-semibold text-amber-300"
-        >
-          Oferecer Premium
-        </a>
-      </div>
+      <a
+        href={buildWhatsappLink(lead.whatsapp, isStudent ? `Oi ${firstName(lead.name)}, aqui é o Renato!` : contactMessage(lead))}
+        target="_blank"
+        rel="noopener noreferrer"
+        onClick={() => {
+          if (isStudent) return;
+          if (lead.status === "nova") save({ status: "em_conversa" });
+          else save({ mark_contacted: true });
+        }}
+        className="flex min-h-12 items-center justify-center rounded-[14px] bg-primary text-[15px] font-bold text-black"
+      >
+        Chamar no WhatsApp
+      </a>
 
-      <LeadProtocols applicationId={lead.id} onBecameStudent={() => void onUpdate(lead.id, { status: "aluno" }).catch(() => undefined)} />
-
-      <div className="mt-5 grid gap-6 lg:grid-cols-2">
-        <dl className="space-y-3">
-          {answerRows.map((row) => (
-            <div key={row.label}>
-              <dt className="text-xs text-white/50">{row.label}</dt>
-              <dd className="text-sm text-white">{row.value}</dd>
-            </div>
-          ))}
-        </dl>
-
-        <div className="space-y-4">
-          <div className="space-y-1.5">
-            <label htmlFor="lead-status" className="text-xs text-white/50">
-              Etapa
-            </label>
-            <select
-              id="lead-status"
-              value={lead.status}
-              disabled={saving}
-              onChange={(e) => save({ status: e.target.value as CoachingStatus })}
-              className="min-h-11 w-full rounded-xl border border-white/12 bg-black/40 px-3 text-sm text-white"
-            >
-              {COACHING_STATUSES.map((s) => (
-                <option key={s} value={s}>
-                  {COACHING_STATUS_LABELS[s]}
-                </option>
-              ))}
-            </select>
-          </div>
-
-          {lead.status === "perdida" ? (
-            <div className="space-y-1.5">
-              <label htmlFor="lead-lost" className="text-xs text-white/50">
-                Motivo da perda
-              </label>
-              <input
-                id="lead-lost"
-                value={lostReason}
-                onChange={(e) => setLostReason(e.target.value)}
-                onBlur={() => lostReason !== (lead.lost_reason ?? "") && save({ lost_reason: lostReason })}
-                placeholder="Ex.: preço, sumiu, sem tempo"
-                className="min-h-11 w-full rounded-xl border border-white/12 bg-black/40 px-3 text-sm text-white"
-              />
-            </div>
-          ) : null}
-
-          <div className="space-y-1.5">
-            <label htmlFor="lead-notes" className="text-xs text-white/50">
-              Anotações (só você vê)
-            </label>
-            <textarea
-              id="lead-notes"
-              value={notes}
-              onChange={(e) => setNotes(e.target.value)}
-              rows={6}
-              className="w-full rounded-xl border border-white/12 bg-black/40 p-3 text-sm text-white"
-            />
-            <button
-              type="button"
-              disabled={saving || notes === (lead.admin_notes ?? "")}
-              onClick={() => save({ admin_notes: notes })}
-              className="min-h-10 rounded-xl bg-primary px-4 text-sm font-semibold text-black disabled:opacity-40"
-            >
-              Salvar anotações
-            </button>
-          </div>
-          {message ? <p className="text-xs text-white/60">{message}</p> : null}
+      {!isStudent ? (
+        <div className="grid grid-cols-2 gap-2">
+          <button type="button" aria-expanded={showTraining} onClick={() => setShowTraining((open) => !open)} className={outlineButton}>
+            Tornar aluno
+          </button>
+          <a href={buildWhatsappLink(lead.whatsapp, premiumMessage(lead))} target="_blank" rel="noopener noreferrer" className={outlineButton}>
+            Oferecer Premium
+          </a>
         </div>
+      ) : null}
+
+      {showTraining ? <LeadProtocols applicationId={lead.id} onChanged={onChanged} /> : null}
+
+      <label className="block space-y-1.5 text-[12.5px] text-white/65">
+        <span>Etapa</span>
+        <select value={lead.status} disabled={saving} onChange={(e) => save({ status: e.target.value as CoachingStatus })} className={field}>
+          {COACHING_STATUSES.map((s) => (
+            <option key={s} value={s}>
+              {COACHING_STATUS_LABELS[s]}
+            </option>
+          ))}
+        </select>
+      </label>
+      {lead.status === "perdida" ? (
+        <label className="block space-y-1.5 text-[12.5px] text-white/65">
+          <span>Motivo da perda</span>
+          <input
+            value={lostReason}
+            onChange={(e) => setLostReason(e.target.value)}
+            onBlur={() => lostReason !== (lead.lost_reason ?? "") && save({ lost_reason: lostReason })}
+            placeholder="Ex.: preço, sumiu, sem tempo"
+            className={field}
+          />
+        </label>
+      ) : null}
+
+      {isStudent ? (
+        <details className="rounded-2xl border border-white/10 px-4 py-1">
+          <summary className="flex min-h-11 cursor-pointer items-center text-sm font-semibold text-white">Respostas da aplicação</summary>
+          <div className="pb-4 pt-1">{answers}</div>
+        </details>
+      ) : (
+        answers
+      )}
+
+      <div className="space-y-2">
+        <label className="block space-y-1.5 text-[12.5px] text-white/65">
+          <span>Anotações, só você vê</span>
+          <textarea value={notes} onChange={(e) => setNotes(e.target.value)} rows={4} className={clsx(field, "py-2.5")} />
+        </label>
+        {notes !== (lead.admin_notes ?? "") ? (
+          <button type="button" disabled={saving} onClick={() => save({ admin_notes: notes })} className="min-h-11 rounded-xl bg-primary px-4 text-sm font-bold text-black disabled:opacity-40">
+            Salvar anotações
+          </button>
+        ) : null}
+        {message ? (
+          <p role="status" className="text-[13px] text-white/75">
+            {message}
+          </p>
+        ) : null}
       </div>
-    </div>
+    </section>
   );
 }
 
 /** Treinos já montados para o lead e o botão para montar um novo. */
-function LeadProtocols({ applicationId, onBecameStudent }: { applicationId: string; onBecameStudent: () => void }) {
+function LeadProtocols({ applicationId, onChanged }: { applicationId: string; onChanged: () => void }) {
   const router = useRouter();
   const [data, setData] = useState<{ protocols: ProtocolSummary[]; sources: ProtocolSummary[] } | null>(null);
   const [sourceId, setSourceId] = useState("");
@@ -464,7 +792,7 @@ function LeadProtocols({ applicationId, onBecameStudent }: { applicationId: stri
   const students = data?.sources.filter((s) => s.kind === "coaching") ?? [];
 
   return (
-    <div className="mt-5 space-y-3">
+    <div className="space-y-3">
     <div className="space-y-3 rounded-2xl border border-white/10 bg-black/20 p-4">
       <h4 className="text-sm font-semibold text-white">Treinos</h4>
       {data?.protocols.map((p) => (
@@ -514,7 +842,7 @@ function LeadProtocols({ applicationId, onBecameStudent }: { applicationId: stri
       </div>
       {error ? <p className="text-xs text-red-300">{error}</p> : null}
     </div>
-    {data ? <AdminCoachingStudent applicationId={applicationId} protocols={data.protocols} onBecameStudent={onBecameStudent} /> : null}
+    {data ? <AdminCoachingStudent applicationId={applicationId} protocols={data.protocols} onChanged={onChanged} /> : null}
     </div>
   );
 }

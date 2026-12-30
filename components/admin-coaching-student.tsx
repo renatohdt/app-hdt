@@ -39,11 +39,12 @@ const PHASE: Record<"scheduled" | "active" | "expired" | "ended", { label: strin
 export function AdminCoachingStudent({
   applicationId,
   protocols,
-  onBecameStudent
+  onChanged
 }: {
   applicationId: string;
   protocols: ProtocolSummary[];
-  onBecameStudent: () => void;
+  /** Liberou, mudou ou encerrou: a visão geral precisa recarregar. */
+  onChanged: () => void;
 }) {
   const [data, setData] = useState<AdminCoachingClient | null>(null);
   const [email, setEmail] = useState("");
@@ -94,7 +95,6 @@ export function AdminCoachingStudent({
             ends_on: endsOn
           })
         );
-        onBecameStudent();
         setRenewing(false);
         setMessage({ text: "Pronto! O treino já está liberado para o aluno." });
       } else if (client) {
@@ -109,6 +109,7 @@ export function AdminCoachingStudent({
         );
         setMessage({ text: "Salvo. O aluno já vê a mudança." });
       }
+      onChanged();
       await load();
     } catch (e) {
       setMessage({ text: e instanceof Error ? e.message : "Não foi possível salvar.", error: true });
@@ -125,6 +126,7 @@ export function AdminCoachingStudent({
       await call("/api/admin/coaching/clients", json("PATCH", { id: client.id, end: true }));
       setConfirmEnd(false);
       setMessage({ text: "Consultoria encerrada." });
+      onChanged();
       await load();
     } catch (e) {
       setMessage({ text: e instanceof Error ? e.message : "Não foi possível encerrar.", error: true });
@@ -163,14 +165,14 @@ export function AdminCoachingStudent({
           ) : null}
 
           {editable && ready.length ? (
-            <div className="grid gap-2.5 sm:grid-cols-2 lg:grid-cols-4">
+            <div className="grid grid-cols-2 gap-2.5">
               {creating && !data.account ? (
-                <label className="space-y-1 text-xs text-white/60 sm:col-span-2 lg:col-span-4">
+                <label className="space-y-1 text-xs text-white/60 col-span-2">
                   <span>E-mail da conta do aluno no app</span>
                   <input type="email" value={email} onChange={(e) => setEmail(e.target.value)} className={field} />
                 </label>
               ) : null}
-              <label className="space-y-1 text-xs text-white/60 lg:col-span-2">
+              <label className="space-y-1 text-xs text-white/60 col-span-2">
                 <span>Treino liberado</span>
                 <select value={programId} onChange={(e) => setProgramId(e.target.value)} className={field}>
                   <option value="" disabled>

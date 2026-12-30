@@ -1,4 +1,6 @@
 import { COACHING_STATUSES, type CoachingStatus } from "@/lib/coaching";
+import { todayInSaoPaulo } from "@/lib/coaching-client-store";
+import { daysBetween, type CoachingStudentRow, type StudentPhase } from "@/lib/coaching-students";
 import { requireAdminUser } from "@/lib/server-auth";
 import { logError, logInfo } from "@/lib/server-logger";
 import { jsonError, jsonSuccess } from "@/lib/server-response";
@@ -8,7 +10,9 @@ import { createSupabaseAdminClient } from "@/lib/supabase-admin";
 export const dynamic = "force-dynamic";
 
 // CRM da consultoria no admin.
-// GET   /api/admin/coaching → { open, applications[] } com Premium e treinos de quem já usa o app
+// GET   /api/admin/coaching → { open, today, applications[], students[] }
+//       applications = leads (com Premium e treinos de quem já usa o app)
+//       students     = alunos e ex-alunos, com plano, treino e frequência
 // PATCH /api/admin/coaching → { id, status?, admin_notes?, lost_reason? }  muda um lead
 //                             { applications_open }                         abre/fecha inscrições
 
@@ -94,11 +98,84 @@ export async function GET(request: Request) {
       };
     });
 
-    return jsonSuccess({ open: settings?.applications_open !== false, applications: result });
+    const today = todayInSaoPaulo();
+    const students = await listStudents(supabase, applications, today);
+
+    return jsonSuccess({ open: settings?.applications_open !== false, today, applications: result, students });
   } catch (error) {
     logError("ADMIN COACHING", "Erro inesperado no GET", { error: error instanceof Error ? error.message : String(error) });
     return jsonError("Não foi possível carregar os leads.", 500);
   }
+}
+
+type ClientRow = {
+  application_id: string | null;
+  user_id: string;
+  program_id: string | null;
+  status: "active" | "ended";
+  starts_on: string;
+  ends_on: string;
+  program: { ends_on: string | null } | null;
+};
+
+/** Alunos e ex-alunos: quem tem plano, mais quem está na etapa "Alunos" sem treino liberado. */
+async function listStudents(
+  supabase: NonNullable<ReturnType<typeof createSupabaseAdminClient>>,
+  applications: { id: string; user_id: string | null; name: string; whatsapp: string; status: CoachingStatus }[],
+  today: string
+): Promise<CoachingStudentRow[]> {
+  const { data, error } = await supabase
+    .from("coaching_clients")
+    .select("application_id, user_id, program_id, status, starts_on, ends_on, program:programs(ends_on)")
+    .order("status", { ascending: true }) // 'active' antes de 'ended'
+    .order("created_at", { ascending: false })
+    .limit(1000);
+  if (error) throw new Error(error.message);
+
+  // Só o plano que vale para cada aplicação: o ativo ou, sem ele, o mais recente.
+  const clientByApplication = new Map<string, ClientRow>();
+  for (const row of (data ?? []) as unknown as ClientRow[]) {
+    if (row.application_id && !clientByApplication.has(row.application_id)) clientByApplication.set(row.application_id, row);
+  }
+
+  return Promise.all(
+    applications
+      .filter((a) => a.status === "aluno" || clientByApplication.has(a.id))
+      .map(async (application) => {
+        const client = clientByApplication.get(application.id) ?? null;
+        const userId = client?.user_id ?? application.user_id;
+        let days: string[] = [];
+        if (userId) {
+          const logs = await supabase
+            .from("workout_session_logs")
+            .select("completed_at")
+            .eq("user_id", userId)
+            .order("completed_at", { ascending: false })
+            .limit(7); // 1 treino por dia: cobre a última semana
+          if (logs.error) throw new Error(logs.error.message);
+          days = (logs.data ?? []).map((l) => todayInSaoPaulo(new Date(l.completed_at as string)));
+        }
+
+        let phase: StudentPhase;
+        if (!client) phase = "no_workout";
+        else if (client.status === "ended") phase = "ended";
+        else if (client.ends_on < today) phase = "expired";
+        else if (!client.program_id) phase = "no_workout";
+        else phase = client.starts_on > today ? "scheduled" : "active";
+
+        return {
+          application_id: application.id,
+          name: application.name,
+          whatsapp: application.whatsapp,
+          phase,
+          plan_starts_on: client?.starts_on ?? null,
+          plan_ends_on: client?.ends_on ?? null,
+          workout_ends_on: client?.program?.ends_on ?? null,
+          last_training_day: days[0] ?? null,
+          trainings_last_7_days: days.filter((day) => daysBetween(day, today) < 7).length
+        };
+      })
+  );
 }
 
 export async function PATCH(request: Request) {

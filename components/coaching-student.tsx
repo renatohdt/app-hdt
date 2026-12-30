@@ -95,8 +95,8 @@ export function CoachingSourceSwitch({
       <div role="group" aria-label="Escolha o treino" className="grid grid-cols-2 gap-1 rounded-[18px] bg-white/[0.06] p-1">
         {(
           [
-            ["coaching", "Do Renato"],
-            ["app", "Do App"]
+            ["coaching", "Consultoria"],
+            ["app", "Treino do App"]
           ] as const
         ).map(([source, label]) => {
           const active = coaching.source === source;

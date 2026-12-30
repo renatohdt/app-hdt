@@ -33,6 +33,7 @@ export type ProtocolSummary = {
 
 export type ProtocolDetail = {
   id: string;
+  application_id: string | null;
   kind: "coaching" | "template";
   title: string;
   student: string | null;
@@ -126,6 +127,7 @@ export async function GET(request: Request) {
         .gte("ends_on", todayInSaoPaulo());
       const detail: ProtocolDetail = {
         id: row.id,
+        application_id: row.application_id,
         kind: row.kind,
         title: row.title,
         student: row.application?.name ?? null,
